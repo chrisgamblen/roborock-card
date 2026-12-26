@@ -1,6 +1,6 @@
 # Roborock card
 
-Version 1.2.0. A slim card for one Roborock robot, and a popup with your floorplan and all its controls. It uses Home Assistant's built-in [Roborock integration](https://www.home-assistant.io/integrations/roborock/), and browser_mod for the popup. Without browser_mod, the controls open under the row instead.
+Version 1.3.0. A slim card for one Roborock robot, and a popup with your floorplan and all its controls. It uses Home Assistant's built-in [Roborock integration](https://www.home-assistant.io/integrations/roborock/), and browser_mod for the popup. Without browser_mod, the controls open under the row instead.
 
 ## Install with HACS
 
@@ -24,11 +24,27 @@ Without `plan`, the popup lists the rooms as buttons.
 ## The slim card
 
 - Tap the row to open the popup.
-- **Clean** and the room buttons ask first: tap once, then tap the same button again within 5 seconds to start. Without the second tap, nothing is sent.
+- Tap one or more rooms to pick them, then tap **Clean**. With none picked, it cleans the whole floor.
+- **Clean** asks first: tap **Confirm** within 5 seconds to start. Without the second tap, nothing is sent and your picks stay.
 - Dock, pause, carry on and find act at once.
 - Pause and Dock appear as soon as a clean is sent, before Home Assistant has noticed that the robot is moving.
 
 - The icon shows the robot on its dock with a green glow when it's home, pulsing while it charges, and from above when it's out. The robot's model and what its dock can do decide the drawing.
+
+## Inside a floorplan card
+
+Another card can hold this one and show the robot on its own floorplan:
+
+```js
+const bar = document.createElement("roborock-card");
+bar.setAttribute("inside", "");                       // no card frame, a divider on top
+bar.setConfig({ type: "custom:roborock-card", entity: "vacuum.my_robot", plan: "/local/floorplan/ground.json", show_rooms: true });
+bar.hass = hass;                                      // on every update
+card.append(bar);
+bar.onFloorplan(shadowRoot, plan);                    // each time the floorplan has been drawn again
+```
+
+The shadow root needs four elements, in the plan's own units: `#wrap` around everything, `#svg` with the floorplan, `#lights` inside it, below the walls, and `#ov`, an SVG on top for the labels. The robot then shows where it is, or on its dock. The path button dims the lights and shows the path and the finished rooms.
 
 ## The popup
 

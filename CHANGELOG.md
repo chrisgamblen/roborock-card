@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.3.0
+
+- The card can sit inside a floorplan card, as a bar along the bottom. The floorplan then shows the robot where it is, or on its dock, and lights up the rooms you pick.
+- A path button on that bar dims the lights and shows the path, the room being cleaned and a tick on each finished room.
+- Pick several rooms on the card, then tap Clean and Confirm. Without the second tap, nothing is sent and your picks stay.
+- Clean turns green once you've picked rooms, and so does the question before it starts. Amber now only means that something needs attention.
+- The line across a washing station, seen from above, is fainter.
+
 ## v1.2.0
 
 - No frame around the rooms you pick on the floorplan. With a keyboard, the room you are on still gets an outline.
