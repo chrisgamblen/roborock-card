@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.3.1
+
+- The path lines up again when a room has no name in the Roborock app. Home Assistant leaves such a room out, so the card now works out which one it is from the map.
+- That room gets its tick on the floorplan too. It can't be picked until it has a name.
+
 ## v1.3.0
 
 - The card can sit inside a floorplan card, as a bar along the bottom. The floorplan then shows the robot where it is, or on its dock, and lights up the rooms you pick.

@@ -7,7 +7,7 @@
  * Everything is found from the vacuum's own device in Home Assistant, so a robot or dock
  * without a feature simply doesn't show it.
  */
-const RB_VERSION = "1.3.0";
+const RB_VERSION = "1.3.1";
 const RB_ARM = 5000;       // how long a quick clean waits for the second tap
 const RB_HOLD = 5000;      // how long an accepted button stays lit when nothing reports back
 // browser_mod fills the screen at these sizes, but its wide style would keep the width below and leave a gap on the right
@@ -424,6 +424,7 @@ const RB_ROOM_RGB = [[240,178,122],[133,193,233],[217,136,128],[52,152,219],[205
 const rbRoomKey = (id) => { const c = RB_ROOM_RGB[(((id - 1) % 16) + 16) % 16]; return (c[0] << 16) | (c[1] << 8) | c[2]; };
 // the dock is drawn half see-through, so its colour depends on what is under it: a room, the path, a wall or nothing
 const RB_DOCK_RGB = new Set([...RB_ROOM_RGB, [147,194,238], [93,109,126], [100,196,254], [32,115,185], [19,87,148], [102,254,218]].flatMap((c) => { const m = [102, 254, 218].map((v, i) => Math.round((v * 127 + c[i] * 128) / 255)), o = []; for (let i = 0; i < 27; i++) o.push(((m[0] + (i % 3) - 1) << 16) | ((m[1] + (Math.floor(i / 3) % 3) - 1) << 8) | (m[2] + Math.floor(i / 9) - 1)); return o; }));
+const RB_FLOOR = new Set(RB_ROOM_RGB.map((_, i) => rbRoomKey(i + 1)));
 const rbNear = (d, i, r, g, b, t) => Math.abs(d[i] - r) <= t && Math.abs(d[i + 1] - g) <= t && Math.abs(d[i + 2] - b) <= t;
 const rbInside = (x, y, pts) => { let c = false; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const [a, b] = pts[i], [p, q] = pts[j]; if (b > y !== q > y && x < ((p - a) * (y - b)) / (q - b) + a) c = !c; } return c; };
 const rbCentre = (pts) => { let A = 0, X = 0, Y = 0; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const k = pts[j][0] * pts[i][1] - pts[i][0] * pts[j][1]; A += k; X += (pts[j][0] + pts[i][0]) * k; Y += (pts[j][1] + pts[i][1]) * k; } return [X / (3 * A), Y / (3 * A), Math.abs(A / 2)]; };
@@ -496,8 +497,8 @@ function rbTrail(href, w, h, t, id) {
 }
 // A robot can "see" floor behind a solid wall, from a reflection or a window, and add it to the room next to it.
 // So where a wall cuts a piece off the rest of its room, and the robot has only ever driven in the rest, that piece is left out.
-function rbGhost(px, w, h, step, by) {
-  const W = Math.ceil(w / step), H = Math.ceil(h / step), N = W * H, kind = new Uint8Array(N), key = new Int32Array(N), part = new Int32Array(N), parts = [null], skip = new Uint8Array(N), floor = new Set(RB_ROOM_RGB.map((_, i) => rbRoomKey(i + 1))); // kind: 1 floor, 2 path, 3 wall
+function rbGhost(px, w, h, step) {
+  const W = Math.ceil(w / step), H = Math.ceil(h / step), N = W * H, kind = new Uint8Array(N), key = new Int32Array(N), part = new Int32Array(N), parts = [null], skip = new Uint8Array(N), floor = RB_FLOOR; // kind: 1 floor, 2 path, 3 wall
   for (let y = 0, j = 0; y < h; y += step) for (let x = 0; x < w; x += step, j++) {
     const i = (y * w + x) * 4; if (px[i + 3] < 200) continue;
     key[j] = (px[i] << 16) | (px[i + 1] << 8) | px[i + 2];
@@ -508,7 +509,7 @@ function rbGhost(px, w, h, step, by) {
   for (let j = 0; j < N; j++) {
     if (part[j] || !kind[j] || kind[j] === 3) continue;
     const P = { path: 0, n: new Map() }, id = parts.push(P) - 1, todo = [j]; part[j] = id;
-    while (todo.length) { const q = todo.pop(); if (kind[q] === 2) P.path++; else if (by.has(key[q])) P.n.set(key[q], (P.n.get(key[q]) || 0) + 1); for (const r of next(q)) if (r >= 0 && r < N && kind[r] && kind[r] !== 3 && !part[r]) { part[r] = id; todo.push(r); } }
+    while (todo.length) { const q = todo.pop(); if (kind[q] === 2) P.path++; else if (kind[q] === 1) P.n.set(key[q], (P.n.get(key[q]) || 0) + 1); for (const r of next(q)) if (r >= 0 && r < N && kind[r] && kind[r] !== 3 && !part[r]) { part[r] = id; todo.push(r); } }
   }
   const been = new Set(); for (const P of parts) if (P && P.path > 5) for (const [k, n] of P.n) if (n > 20) been.add(k);
   const size = (P) => [...P.n.values()].reduce((a, b) => a + b, 0), all = parts.reduce((k, P) => k + (P ? size(P) : 0), 0);
@@ -556,15 +557,25 @@ function rbBend(near, by, inR, plan, score, nudge) {
   }
   return null;
 }
+// Home Assistant leaves out a room that has no name in the Roborock app, though the map still draws it. The first line-up shows which
+// room of the plan that is, and the second one uses it.
 function rbFit(px, w, h, groups, plan, prev) {
+  const add = (more) => [...groups, ...more.filter((m) => !groups.some((g) => g.key === m.key || g.ids.includes(m.ids[0])))];
+  if (prev?.more) { const f = rbLineUp(px, w, h, add(prev.more), plan, prev); if (f) return { ...f, more: prev.more }; }
+  const f = rbLineUp(px, w, h, groups, plan); if (!f) return null;
+  const more = f.found, g = more.length ? rbLineUp(px, w, h, add(more), plan) : null;
+  return g ? { ...g, more } : { ...f, more: [] };
+}
+function rbLineUp(px, w, h, groups, plan, prev) {
   const G = rbGrid(plan), by = new Map(groups.map((g) => [g.key, { ids: g.ids.map((id) => plan.rooms.findIndex((r) => r.id === id) + 1), n: 0, x: 0, y: 0 }]));
   const step = Math.max(1, Math.round(Math.sqrt((w * h) / 250000))), inR = [], onW = [], onP = [];
-  const skip = rbGhost(px, w, h, step, by);
+  const skip = rbGhost(px, w, h, step), un = new Map();
   for (let y = 0, j = 0; y < h; y += step) for (let x = 0; x < w; x += step, j++) {
     const i = (y * w + x) * 4; if (px[i + 3] < 200 || skip[j]) continue;
     if (rbNear(px, i, 147, 194, 238, 2)) { onP.push([x, y]); continue; }
     if (rbNear(px, i, 93, 109, 126, 1) || rbNear(px, i, 100, 196, 254, 1)) { onW.push([x, y]); continue; }
     const g = by.get((px[i] << 16) | (px[i + 1] << 8) | px[i + 2]); if (g) { g.n++; g.x += x; g.y += y; inR.push([x, y, g]); }
+    else { const k = (px[i] << 16) | (px[i + 1] << 8) | px[i + 2]; if (RB_FLOOR.has(k)) { if (!un.has(k)) un.set(k, []); un.get(k).push([x, y]); } }
   }
   const used = [...by.values()].filter((g) => g.n > 8);
   if (used.length < 2 || used.length * 2 < by.size) return null;
@@ -609,7 +620,13 @@ function rbFit(px, w, h, groups, plan, prev) {
   // a different floor can be squeezed to fit, but its rooms come out the wrong size or its walls don't meet the plan's
   const size = ((used.reduce((k, g) => k + g.n, 0) + onP.length) * step * step * Math.abs(best.t[0] * best.t[3] - best.t[1] * best.t[2])) / used.reduce((k, g) => k + g.ids.reduce((q, id) => q + rbCentre(plan.rooms[id - 1].pts)[2], 0), 0);
   if (rooms(best.t) < 0.75 || best.v < 0.8 || size < 0.3 || size > 1.3) return null;
-  return { t: best.t, w, h, score: rooms(best.t), v: best.v, at: (x, y) => G.room[at(best.t, x, y)] };
+  const taken = new Set([...by.values()].flatMap((g) => g.ids)), found = [];
+  for (const [key, a] of [...un].sort((p, q) => q[1].length - p[1].length)) {
+    if (a.length * 20 < inR.length) continue; // a scrap says too little
+    const n = {}; for (const [x, y] of a) { const q = G.room[at(best.t, x, y)]; n[q] = (n[q] || 0) + 1; }
+    const [q, c] = Object.entries(n).sort((x, y) => y[1] - x[1])[0]; if (+q && c / a.length > 0.5 && !taken.has(+q)) { taken.add(+q); found.push({ key, ids: [plan.rooms[q - 1].id] }); }
+  }
+  return { t: best.t, w, h, score: rooms(best.t), v: best.v, found, at: (x, y) => G.room[at(best.t, x, y)] };
 }
 
 /* ---------- the robot on a plan: its rooms, map, path and dock. The popup and the floorplan layer both use this ---------- */
@@ -1055,10 +1072,10 @@ class RoborockLayer extends RbTrack(HTMLElement) {
     const vb = (this._svg.getAttribute("viewBox") || "").split(" ").map(Number), fs = 12 * ((vb[2] || 1000) / (this._svg.clientWidth || +this._svg.getAttribute("width") || 340));
     // once it is home, what its path covered is what it did
     const did = (id) => (free ? !this._sel.length && (this._cover?.[id] ?? 0) >= RB_COVER : id !== here && any(id, (x) => this._done.has(x)));
-    const cls = (id) => (!this._on[id]?.length ? "" : free && any(id, (x) => this._sel.includes(x)) ? "pick" : !view ? "" : did(id) ? "did" : free ? "" : id === here && R.phase === "cleaning" && (!job.length || any(id, (x) => job.includes(x))) ? "now" : any(id, (x) => job.includes(x)) ? "want" : "");
+    const cls = (id) => (!this._on[id]?.length ? (view && free && did(id) ? "did" : "") : free && any(id, (x) => this._sel.includes(x)) ? "pick" : !view ? "" : did(id) ? "did" : free ? "" : id === here && R.phase === "cleaning" && (!job.length || any(id, (x) => job.includes(x))) ? "now" : any(id, (x) => job.includes(x)) ? "want" : "");
     if (this._drawn !== P || !E.floor.firstChild) { this._drawn = P; E.floor.innerHTML = P.rooms.map((r) => `<polygon class="f" points="${r.pts.map((q) => q.join()).join(" ")}"/>`).join(""); }
     P.rooms.forEach((r, i) => E.floor.children[i].setAttribute("class", `f ${cls(r.id)}`));
-    const done = view ? P.rooms.filter((r) => this._on[r.id]?.length && did(r.id)) : [];
+    const done = view ? P.rooms.filter((r) => (free || this._on[r.id]?.length) && did(r.id)) : [];
     rbSet(E.dim, done.map((r) => `<polygon points="${r.pts.map((q) => q.join()).join(" ")}" fill="#777"/>`).join(""));
     const k = fs / 24; rbSet(E.ticks, done.map((r) => { const [x, y] = r.label || rbCentre(r.pts); return `<path class="tick" stroke-width="${(3 * k).toFixed(2)}" d="M${(x - 9 * k).toFixed(1)} ${(y - 34 * k).toFixed(1)}l${6 * k} ${6 * k} ${12 * k} ${-13 * k}"/>`; }).join(""));
     E.trail.style.opacity = view && R.phase !== "starting" && !(free && this._sel.length) ? 0.85 : 0; // starting: the picture is still the last clean's
