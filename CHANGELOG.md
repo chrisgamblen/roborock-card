@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.11
+
+- No thick white border around the card while the dashboard loads.
+- The popup opens with its room names at the right size, and with a docked robot on its dock, instead of correcting both a second later.
+- Opening the popup again shows the last path at once, while it checks for a newer one.
+
 ## v0.1.10
 
 - The popup fills the width of a phone. It used to stop at 90%, with a gap on the right.

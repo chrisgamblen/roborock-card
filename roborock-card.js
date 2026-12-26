@@ -7,7 +7,7 @@
  * Everything is found from the vacuum's own device in Home Assistant, so a robot or dock
  * without a feature simply doesn't show it.
  */
-const RB_VERSION = "0.1.10";
+const RB_VERSION = "0.1.11";
 const RB_ARM = 5000;       // how long a quick clean waits for the second tap
 const RB_HOLD = 5000;      // how long an accepted button stays lit when nothing reports back
 // browser_mod fills the screen at these sizes, but its wide style would keep the width below and leave a gap on the right
@@ -15,7 +15,7 @@ const RB_WIDE = "--popup-wide-width:min(960px,90vw);@media (max-width:450px),(ma
 const RB_COVER = 0.35;     // share of a room's open floor the path must reach: a clean reaches 60% or more, a drive through under 10%
 const RB_DWELL = 45000;    // time in a room before it counts as cleaned, not just crossed
 const RB_WAIT = 60000;     // how long to believe a command the robot has accepted but Home Assistant has not seen yet
-const RB_PLANS = new Map(), RB_MAPS = new Map(), RB_FIT = new Map(), RB_SENT = new Map();
+const RB_PLANS = new Map(), RB_MAPS = new Map(), RB_FIT = new Map(), RB_SENT = new Map(), RB_SEEN = new Map();
 
 const RB_L = 'fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"';
 const rbSvg = (d, b = 24) => `<svg viewBox="0 0 ${b} ${b}" aria-hidden="true">${d}</svg>`;
@@ -212,6 +212,8 @@ class RbRobot {
   }
 }
 
+const rbPlan = (url) => { if (!RB_PLANS.has(url)) RB_PLANS.set(url, fetch(url).then((r) => { if (!r.ok) throw 0; return r.json(); }).catch(() => { RB_PLANS.delete(url); return null; })); return RB_PLANS.get(url); };
+
 const RB_CSS = `
   :host{display:block;color:var(--primary-text-color);font-size:14px;line-height:20px;-webkit-tap-highlight-color:transparent;
     --l:var(--divider-color,#ffffff22);--m:var(--secondary-text-color);--p:var(--primary-color);--w:var(--warning-color,#ffa600);--g:var(--success-color,#34d399);--e:var(--error-color,#f04c5a);--t:var(--primary-text-color)}
@@ -293,13 +295,14 @@ class RoborockCard extends RbButtons(HTMLElement) {
     document.addEventListener("visibilitychange", this._onHide);
     this._onSent = (e) => { if (e.detail === this._cfg?.entity) this._update(true); }; window.addEventListener("roborock-sent", this._onSent);
     this._ro = new ResizeObserver(() => { rbDrift(this._el.name, this._el.sub); this._fade(); }); this._ro.observe(this._el.top);
+    this._warm = setTimeout(() => { if (this._cfg?.plan) rbPlan(this._cfg.plan); }, 1500); // so the popup has it at once
     this._update(true);
   }
-  disconnectedCallback() { document.removeEventListener("visibilitychange", this._onHide); window.removeEventListener("roborock-sent", this._onSent); this._ro?.disconnect(); this._disarm(); }
+  disconnectedCallback() { clearTimeout(this._warm); document.removeEventListener("visibilitychange", this._onHide); window.removeEventListener("roborock-sent", this._onSent); this._ro?.disconnect(); this._disarm(); }
 
   _build() {
     this.attachShadow({ mode: "open" }).innerHTML = `<style>${RB_CSS}
-      ha-card{display:block;position:relative;overflow:hidden}
+      ha-card{display:block;position:relative;overflow:hidden;transition:none}
       .in{padding:8px 10px}
       .rooms{display:flex;gap:8px;width:0;min-width:100%;padding:0 10px 10px;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}.rooms::-webkit-scrollbar{display:none}
       .rooms.more{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 26px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 26px),transparent)}
@@ -604,9 +607,10 @@ class RoborockPanel extends RbButtons(HTMLElement) {
   set hass(h) { const first = !this._hass; this._hass = h; if (this._camCard) this._camCard.hass = h; if (first) this._load(); this._update(); }
   connectedCallback() {
     this._onSent = (e) => { if (e.detail === this._cfg?.entity) this._update(true); }; window.addEventListener("roborock-sent", this._onSent);
+    this._ro = new ResizeObserver(() => { if (this._R && this._plan && this._fs !== this._size()) this._drawPlan(); }); this._ro.observe(this._el.pic);
     this._load(); this._update(true);
   }
-  disconnectedCallback() { window.removeEventListener("roborock-sent", this._onSent); if (this._href) { URL.revokeObjectURL(this._href); this._href = null; this._mapAt = null; } }
+  disconnectedCallback() { window.removeEventListener("roborock-sent", this._onSent); this._ro?.disconnect(); if (this._href) { URL.revokeObjectURL(this._href); this._href = null; this._mapAt = null; } }
 
   _build() {
     this.attachShadow({ mode: "open" }).innerHTML = `<style>${RB_CSS}
@@ -644,9 +648,8 @@ class RoborockPanel extends RbButtons(HTMLElement) {
     if (!this._hass || !this._cfg || !this.isConnected) return;
     const run = (this._run = (this._run || 0) + 1), R = new RbRobot(this._hass, this._cfg.entity), url = this._cfg.plan;
     this._mapSel = R.s("select.selected_map")?.state;
-    if (url && !RB_PLANS.has(url)) RB_PLANS.set(url, fetch(url).then((r) => { if (!r.ok) throw 0; return r.json(); }).catch(() => { RB_PLANS.delete(url); return null; }));
     const slow = setTimeout(() => { if (run === this._run && !this._loaded) this._el.load.hidden = false; }, 500);
-    const [plan, rooms] = await Promise.all([url ? RB_PLANS.get(url) : null, R.rooms()]);
+    const [plan, rooms] = await Promise.all([url ? rbPlan(url) : null, R.rooms()]);
     clearTimeout(slow); if (run !== this._run) return;
     this._el.load.hidden = true; this._all = rooms; this._plan = plan; this._loaded = true;
     this._match(); this._mapAt = null; if (!this._looked) { this._looked = true; R.look(); } this._sig = null; this._update(true);
@@ -663,6 +666,13 @@ class RoborockPanel extends RbButtons(HTMLElement) {
       const id = ids.find((i) => want(i).includes(n)) || ids.find((i) => !(i in ov) && words.includes(` ${rbNorm(i)} `)) || ids.find((i) => !(i in ov) && (RB_ALIAS[i] || []).some((k) => words.includes(` ${rbNorm(k)} `))) || ids.find((i) => !(i in ov) && n.startsWith(rbNorm(i)));
       if (id) (this._on[id] = this._on[id] || []).push(r); else this._extra.push(r);
     }
+    // rooms found by where they lie, last time
+    const place = this._places(); for (const r of [...this._extra]) { const id = place[`${r.id}|${r.name}`]; if (id && ids.includes(id) && !this._on[id] && !(id in ov)) { this._on[id] = [r]; this._extra = this._extra.filter((x) => x !== r); } }
+  }
+  _places(add) {
+    const k = `rb-place-${this._cfg.entity}|${this._cfg.plan}|${this._mapSel || ""}`; let m = {}; try { m = JSON.parse(localStorage.getItem(k)) || {}; } catch {}
+    if (add) { Object.assign(m, add); try { localStorage.setItem(k, JSON.stringify(m)); } catch {} }
+    return m;
   }
   _nameOf(id) { const p = Object.entries(this._on || {}).find(([, v]) => v.some((r) => r.id === id)); return p ? rbCap(p[0]) : this._all.find((r) => r.id === id)?.name || ""; }
   _planRoom(name) { return Object.keys(this._on || {}).find((k) => this._on[k].some((r) => r.name === name)); }
@@ -684,6 +694,9 @@ class RoborockPanel extends RbButtons(HTMLElement) {
     rbSmooth(E.two, () => this._focusKeep(() => { this._drawStats(); this._drawControls(); this._drawFolds(); this._drawTabs(); }));
   }
 
+  // 12 px in plan units. The laid out size, as the popup still grows on screen while it opens.
+  _size() { const p = this._el.pic; return 12 * Math.max(this._vb[2] / ((p.clientWidth || 340) - 12), this._vb[3] / ((p.clientHeight || 300) - 12)); }
+
   _drawPlan() {
     const P = this._plan, R = this._R, E = this._el;
     E.pic.hidden = !(P || (this._cfg.plan && !this._loaded)) || !!this._cam;
@@ -697,20 +710,21 @@ class RoborockPanel extends RbButtons(HTMLElement) {
       rbSet(E.furn, (P.furniture || []).map((b) => (b.pts ? `<path fill-rule="evenodd" d="${rbShape(b)}"` : `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="${b.rx ?? 3}"`) + (b.color ? ` style="fill:${rbEsc(b.color)};opacity:.55"` : b.outline ? ' class="line"' : "") + "/>").join("") + (P.treads || []).map(([a, b, c, d]) => `<line x1="${a}" y1="${b}" x2="${c}" y2="${d}"/>`).join(""));
     }
     const free = ["docked", "idle"].includes(R.phase), job = R.job(), here = R.out && !["washing", "starting"].includes(R.phase) ? this._planRoom(R.room) : null;
-    const box = E.pic.getBoundingClientRect(), fs = 12 * Math.max(this._vb[2] / ((box.width || 340) - 12), this._vb[3] / ((box.height || 300) - 12));
-    this._fs = fs;
+    const fs = (this._fs = this._size());
     const cls = (id) => { const s = (this._on[id] || []).map((r) => r.id); if (!s.length) return ""; if (free) return s.some((i) => this._sel.includes(i)) ? "sel" : ""; if (id !== here && s.some((i) => this._done.has(i))) return "done"; return id === here || s.some((i) => job.includes(i)) ? "sel" : ""; };
     E.svg.classList.toggle("can", free);
     this._focusKeep(() => rbSet(E.rooms, P.rooms.map((r) => { const has = !!this._on[r.id], c = cls(r.id); return `<polygon class="rm ${has ? "has" : ""} ${c}" points="${r.pts.map((q) => q.join()).join(" ")}"${has && free ? ` data-a="plan:${rbEsc(r.id)}" tabindex="0" role="button" aria-pressed="${c === "sel"}" aria-label="${rbEsc(rbCap(r.id))}"` : ""}/>`; }).join("")));
     rbSet(E.text, P.rooms.filter((r) => this._on[r.id]).map((r) => { const c = cls(r.id), q = r.label || rbCentre(r.pts); return `<text class="${c}" x="${q[0]}" y="${q[1]}" font-size="${fs.toFixed(1)}">${rbEsc(rbCap(r.id))}${c === "done" ? " ✓" : ""}</text>`; }).join(""));
-    // the robot: where its map shows it, else, while it is out, under the name of the room it says it is in
-    const pr = here && P.rooms.find((r) => r.id === here), q = pr && (pr.label || rbCentre(pr.pts)), out = R.out && !["washing", "starting"].includes(R.phase), at = this._bot || (out && q ? [q[0], q[1] + fs * 1.5] : null);
+    // where the dock is and which way it faces is learned while the robot is on it, and kept for when it is away or its map is still loading
+    const mem = `rb-dock-${R.id}|${this._cfg.plan}|${R.s("select.selected_map")?.state || ""}`; let known = null; try { known = JSON.parse(localStorage.getItem(mem)); } catch {}
+    if (R.home && this._bot) {
+      const b = this._bot, far = !known || Math.hypot(b[0] - known.at[0], b[1] - known.at[1]) > 60, D = this._dock, dx = D && D[0] - b[0], dy = D && D[1] - b[1];
+      if (D || far) { known = { at: b, tilt: !D ? undefined : Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 90 : 270) : dy > 0 ? 180 : 0 }; try { localStorage.setItem(mem, JSON.stringify(known)); } catch {} }
+    }
+    // the robot: where its map shows it, else on its dock, else, while it is out, under the name of the room it says it is in
+    const pr = here && P.rooms.find((r) => r.id === here), q = pr && (pr.label || rbCentre(pr.pts)), out = R.out && !["washing", "starting"].includes(R.phase), at = this._bot || (R.home ? known?.at || this._dock : out && q ? [q[0], q[1] + fs * 1.5] : null);
     const { bot, dock } = R.art, r = Math.max(17.5, fs * 0.55), parked = R.home && !!at, back = r * RB_ART.back[dock]; // true to scale unless that is too small to see
     const put = (g, [x, y], html, cls, tilt = 0) => { const fresh = !g.firstChild; rbSet(g, `<g transform="rotate(${tilt}) scale(${r.toFixed(2)})">${html}</g>`); g.setAttribute("class", `dot ${cls}`); if (fresh) g.style.transition = "none"; g.style.transform = `translate(${x}px,${y}px)`; if (fresh) { g.getBoundingClientRect(); g.style.transition = ""; } }; // appears in place, then glides
-    // where the dock is and which way it faces is learned while the robot is on it, and kept for when it is away
-    const mem = `rb-dock-${R.id}|${this._cfg.plan}|${R.s("select.selected_map")?.state || ""}`; let known = null; try { known = JSON.parse(localStorage.getItem(mem)); } catch {}
-    if (parked && this._dock) { const [dx, dy] = [this._dock[0] - at[0], this._dock[1] - at[1]]; known = { at, tilt: Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 90 : 270) : dy > 0 ? 180 : 0 }; try { localStorage.setItem(mem, JSON.stringify(known)); } catch {} }
-    else if (parked && known && Math.hypot(at[0] - known.at[0], at[1] - known.at[1]) > 60) known = null; // the dock was moved
     const spot = known || (!parked && this._dock && { at: this._dock });
     if (spot && !parked) { const q = this._stand(spot.at, back, spot.tilt); put(E.dock, q.at, RB_ART.plan(bot, dock, false), "off", q.tilt); } else { rbSet(E.dock, ""); E.dock.removeAttribute("class"); }
     if (!at || R.phase === "offline") { rbSet(E.dot, ""); E.dot.removeAttribute("class"); return; }
@@ -735,6 +749,8 @@ class RoborockPanel extends RbButtons(HTMLElement) {
     E.trail.style.opacity = free ? (this._sel.length ? 0 : 0.35) : 0.9;
     if (!this._plan || !st || rbBad(st) || this._cfg.path === false || !st.attributes.entity_picture) return;
     const key = `${eid}|${st.state}`; if (this._mapAt === key || this._mapBusy) return;
+    const col = getComputedStyle(this).getPropertyValue("--primary-color").trim() || "#22d3ee", ck = `${eid}|${this._key}|${col}`, seen = RB_SEEN.get(ck);
+    if (seen && !this._mapAt && seen.all === JSON.stringify(this._all)) { this._show(seen); if (seen.key === key) { this._mapAt = key; return; } } // opened before: start from what it showed then
     this._mapBusy = true; this._mapAt = key;
     try {
       const src = st.attributes.entity_picture, res = await fetch(src + (src.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(st.state)); if (!res.ok) throw 0;
@@ -754,7 +770,6 @@ class RoborockPanel extends RbButtons(HTMLElement) {
         if (f) { t = f.t; RB_FIT.set(fk, f); this._byPlace(d, f, eid); }
       }
       if (!t || !this.isConnected) { rbSet(E.trail, ""); this._bot = null; this._cover = null; this._ticks(); return; }
-      const col = getComputedStyle(this).getPropertyValue("--primary-color").trim() || "#22d3ee";
       cx.fillStyle = "#000"; cx.fillStyle = col; cx.fillRect(0, 0, 1, 1); const [r, g, b] = cx.getImageData(0, 0, 1, 1).data;
       const way = []; let n = 0, bx = 0, by = 0, any = false, m = 0, cx0 = 0, cy0 = 0;
       for (let i = 0; i < d.length; i += 4) {
@@ -765,17 +780,21 @@ class RoborockPanel extends RbButtons(HTMLElement) {
       }
       cx.putImageData(im, 0, 0);
       const blob = await new Promise((ok) => cv.toBlob(ok)); if (!this.isConnected) return;
-      const old = this._href; this._href = URL.createObjectURL(blob);
-      rbSet(E.trail, any ? rbTrail(this._href, w, h, t, "rbk") : "");
-      if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
-      if (n > 30) { bx /= n; by /= n; this._bot = rbPut(t, bx, by); } else this._bot = null;
-      this._dock = m > 30 ? rbPut(t, cx0 / m, cy0 / m) : null;
-      this._cover = rbCover(this._plan, way); this._ticks();
-      this._drawPlan(); this._el.trail.style.opacity = R.out ? 0.9 : this._sel.length ? 0 : 0.35;
+      const now = { key, blob: any ? blob : null, w, h, t, bot: n > 30 ? rbPut(t, bx / n, by / n) : null, dock: m > 30 ? rbPut(t, cx0 / m, cy0 / m) : null, cover: rbCover(this._plan, way), on: this._on, extra: this._extra, all: JSON.stringify(this._all) };
+      RB_SEEN.set(ck, now); this._show(now);
     } catch { this._mapAt = null; setTimeout(() => { if (this.isConnected) this._update(true); }, 30000); } finally {
       this._mapBusy = false;
       const now = this._hass.states[eid]; if (this._mapAt && this.isConnected && `${eid}|${now?.state}` !== key) this._map(this._R);
     }
+  }
+
+  _show(m) {
+    const E = this._el, old = this._href, fade = !E.trail.firstChild; this._href = m.blob && URL.createObjectURL(m.blob);
+    if (fade) { E.trail.style.transition = "none"; E.trail.style.opacity = 0; E.trail.getBoundingClientRect(); E.trail.style.transition = ""; } // the path fades in
+    rbSet(E.trail, m.blob ? rbTrail(this._href, m.w, m.h, m.t, "rbk") : "");
+    if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
+    this._bot = m.bot; this._dock = m.dock; this._cover = m.cover; this._on = m.on; this._extra = m.extra; this._ticks();
+    this._drawPlan(); E.trail.style.opacity = this._R.out ? 0.9 : this._sel.length ? 0 : 0.35;
   }
 
   // a room whose name says nothing, such as an office drawn as the guest room, is known by where it lies
@@ -787,7 +806,7 @@ class RoborockPanel extends RbButtons(HTMLElement) {
       const n = {}; let all = 0;
       for (let y = 0; y < f.h; y += 4) for (let x = 0; x < f.w; x += 4) { const i = (y * f.w + x) * 4; if (d[i + 3] > 200 && ((d[i] << 16) | (d[i + 1] << 8) | d[i + 2]) === k) { const q = f.at(x, y); all++; n[q] = (n[q] || 0) + 1; } }
       const [q, c] = Object.entries(n).sort((a, b) => b[1] - a[1])[0] || [0, 0], p = this._plan.rooms[q - 1];
-      if (all > 20 && c / all > 0.6 && p && !this._on[p.id] && !(p.id in (this._cfg.rooms || {}))) { this._on[p.id] = [r]; this._extra = this._extra.filter((x) => x !== r); hit = true; }
+      if (all > 20 && c / all > 0.6 && p && !this._on[p.id] && !(p.id in (this._cfg.rooms || {}))) { this._on[p.id] = [r]; this._extra = this._extra.filter((x) => x !== r); this._places({ [`${r.id}|${r.name}`]: p.id }); hit = true; }
     }
     if (hit) this._update(true);
   }
