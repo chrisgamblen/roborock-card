@@ -7,9 +7,10 @@
  * Everything is found from the vacuum's own device in Home Assistant, so a robot or dock
  * without a feature simply doesn't show it.
  */
-const RB_VERSION = "0.1.8";
+const RB_VERSION = "0.1.9";
 const RB_ARM = 5000;       // how long a quick clean waits for the second tap
 const RB_HOLD = 5000;      // how long an accepted button stays lit when nothing reports back
+const RB_COVER = 0.35;     // share of a room's open floor the path must reach: a clean reaches 60% or more, a drive through under 10%
 const RB_DWELL = 45000;    // time in a room before it counts as cleaned, not just crossed
 const RB_WAIT = 60000;     // how long to believe a command the robot has accepted but Home Assistant has not seen yet
 const RB_PLANS = new Map(), RB_MAPS = new Map(), RB_FIT = new Map(), RB_SENT = new Map();
@@ -447,6 +448,17 @@ const rbShift = (k, v) => {
 };
 const rbPut = (t, x, y) => { const q = [t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5]]; if (t.k) q[t.k.ax] = rbShift(t.k, q[t.k.ax]); return q; };
 // the path picture on the plan, one piece for each stretch
+// How much of each room's open floor the path has reached, by plan room id. pts holds plan x, y pairs.
+function rbCover(plan, pts) {
+  const G = rbGrid(plan), S = 20, cell = new Map(), all = {}, hit = {}, key = (x, y) => Math.floor(x / S) * 1e5 + Math.floor(y / S);
+  for (let y = 0; y < G.h; y++) for (let x = 0; x < G.w; x++) {
+    const i = y * G.w + x; if (!G.room[i] || G.wall[i] || G.unit[i]) continue;
+    const k = key(G.ox + (x + 0.5) * G.c, G.oy + (y + 0.5) * G.c); if (cell.has(k)) continue;
+    const id = plan.rooms[G.room[i] - 1].id; cell.set(k, id); all[id] = (all[id] || 0) + 1;
+  }
+  for (const [x, y] of pts) { const k = key(x, y), id = cell.get(k); if (id != null) { cell.delete(k); hit[id] = (hit[id] || 0) + 1; } }
+  return Object.fromEntries(Object.keys(all).map((id) => [id, (hit[id] || 0) / all[id]]));
+}
 function rbTrail(href, w, h, t, id) {
   const im = `<image href="${href}" width="${w}" height="${h}" transform="matrix(${t.slice(0, 6).join(" ")})"/>`; if (!t.k) return im;
   const { ax, p } = t.k, cut = [-1e4, ...p.map((q) => q[0]), 1e4]; let o = "";
@@ -582,7 +594,7 @@ class RoborockPanel extends RbButtons(HTMLElement) {
     if (!/^vacuum\./.test(c?.entity || "")) throw new Error("Set `entity` to your Roborock's vacuum entity");
     // the popup can hand over the same settings again: keep what was picked
     const key = JSON.stringify(c); if (key === this._key) return; this._key = key;
-    this._cfg = c; this._sel = []; this._twice = false; this._fold = ""; this._plan = null; this._all = []; this._done = new Set();
+    this._cfg = c; this._sel = []; this._twice = false; this._fold = ""; this._plan = null; this._all = []; this._done = new Set(); this._spent = {}; this._cover = undefined;
     if (!this.shadowRoot) this._build();
     this._load(); this._update(true);
   }
@@ -739,14 +751,14 @@ class RoborockPanel extends RbButtons(HTMLElement) {
         this._fitScore = f?.score ?? null;
         if (f) { t = f.t; RB_FIT.set(fk, f); this._byPlace(d, f, eid); }
       }
-      if (!t || !this.isConnected) { rbSet(E.trail, ""); this._bot = null; return; }
+      if (!t || !this.isConnected) { rbSet(E.trail, ""); this._bot = null; this._cover = null; this._ticks(); return; }
       const col = getComputedStyle(this).getPropertyValue("--primary-color").trim() || "#22d3ee";
       cx.fillStyle = "#000"; cx.fillStyle = col; cx.fillRect(0, 0, 1, 1); const [r, g, b] = cx.getImageData(0, 0, 1, 1).data;
-      let n = 0, bx = 0, by = 0, any = false, m = 0, cx0 = 0, cy0 = 0;
+      const way = []; let n = 0, bx = 0, by = 0, any = false, m = 0, cx0 = 0, cy0 = 0;
       for (let i = 0; i < d.length; i += 4) {
         if (rbNear(d, i, 255, 255, 255, 2) && d[i + 3] > 200) { n++; bx += (i / 4) % w; by += Math.floor(i / 4 / w); }
         else if (d[i + 3] > 100 && RB_DOCK_RGB.has((d[i] << 16) | (d[i + 1] << 8) | d[i + 2])) { m++; cx0 += (i / 4) % w; cy0 += Math.floor(i / 4 / w); } // the dock
-        const on = d[i + 3] > 200 && rbNear(d, i, 147, 194, 238, 2); any = any || on;
+        const on = d[i + 3] > 200 && rbNear(d, i, 147, 194, 238, 2); any = any || on; if (on) way.push(rbPut(t, (i / 4) % w, Math.floor(i / 4 / w)));
         d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = on ? 255 : 0;
       }
       cx.putImageData(im, 0, 0);
@@ -756,6 +768,7 @@ class RoborockPanel extends RbButtons(HTMLElement) {
       if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
       if (n > 30) { bx /= n; by /= n; this._bot = rbPut(t, bx, by); } else this._bot = null;
       this._dock = m > 30 ? rbPut(t, cx0 / m, cy0 / m) : null;
+      this._cover = rbCover(this._plan, way); this._ticks();
       this._drawPlan(); this._el.trail.style.opacity = R.out ? 0.9 : this._sel.length ? 0 : 0.35;
     } catch { this._mapAt = null; setTimeout(() => { if (this.isConnected) this._update(true); }, 30000); } finally {
       this._mapBusy = false;
@@ -780,14 +793,25 @@ class RoborockPanel extends RbButtons(HTMLElement) {
   // rooms it has spent time in since this clean began
   async _history(R) {
     const c = R.s("binary_sensor.in_cleaning", "binary_sensor.cleaning"), room = R.eid("sensor.current_room");
-    if (!R.running || !c || !room) { if (this._done.size) this._done = new Set(); this._histAt = null; return; }
+    if (!R.running || !c || !room) { if (this._done.size) this._done = new Set(); this._spent = {}; this._histAt = null; return; }
     const at = `${c.last_changed}|${this._hass.states[room].state}`; if (this._histAt === at || !this._all.length) return;
     this._histAt = at;
     let rows; try { rows = (await this._hass.callWS({ type: "history/history_during_period", start_time: c.last_changed, entity_ids: [room], minimal_response: true, no_attributes: true }))[room] || []; } catch { return; }
     const spent = {}, now = Date.now() / 1000, from = new Date(c.last_changed) / 1000;
     rows.forEach((x, i) => { const a = Math.max(from, x.lu ?? x.lc), b = rows[i + 1] ? rows[i + 1].lu ?? rows[i + 1].lc : now; spent[x.s] = (spent[x.s] || 0) + Math.max(0, b - a) * 1000; });
-    this._done = new Set(this._all.filter((r) => spent[r.name] >= RB_DWELL && r.name !== this._R.room).map((r) => r.id));
+    this._spent = spent; this._ticks();
     if (this.isConnected) this._drawPlan();
+  }
+
+  // A room is done once the robot has spent time there, covered it, and left. Time alone would tick a room it only drove through.
+  _ticks() {
+    const seen = this._cover, wait = seen === undefined && this._R.mapImage && this._plan && this._cfg.path !== false;
+    const covered = (id) => {
+      if (!seen) return !wait; // no readable map: time is all there is
+      const on = Object.entries(this._on).filter(([, rs]) => rs.some((r) => r.id === id));
+      return !on.length || on.some(([k, rs]) => (seen[k] ?? 1) >= RB_COVER / rs.length);
+    };
+    this._done = new Set(this._all.filter((r) => this._spent[r.name] >= RB_DWELL && r.name !== this._R.room && covered(r.id)).map((r) => r.id));
   }
 
   _drawStats() {

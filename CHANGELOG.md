@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.9
+
+- A room gets its tick only once the robot's path has covered it. Before, a room it drove through slowly on the way to another could be ticked too.
+
 ## v0.1.8
 
 - The robot and dock on the floorplan are smaller and drawn in lines, without the dark outline.
