@@ -7,7 +7,7 @@
  * Everything is found from the vacuum's own device in Home Assistant, so a robot or dock
  * without a feature simply doesn't show it.
  */
-const RB_VERSION = "0.1.2";
+const RB_VERSION = "0.1.3";
 const RB_ARM = 5000;       // how long a quick clean waits for the second tap
 const RB_HOLD = 5000;      // how long an accepted button stays lit when nothing reports back
 const RB_DWELL = 45000;    // time in a room before it counts as cleaned, not just crossed
@@ -355,26 +355,30 @@ const rbCentre = (pts) => { let A = 0, X = 0, Y = 0; for (let i = 0, j = pts.len
 const rbShape = (b) => { const l = (p) => `M${p.map((q) => q.join()).join("L")}Z`; return b.pts ? [b.pts, ...(b.holes || [])].map(l).join("") : l([[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h]]); };
 // the plan as a grid: which room each spot is in, where the walls are, and how far the nearest wall face is
 const RB_GRID = new WeakMap();
+// the robot's middle can't get nearer to a wall than half its width (17 cm; plan units are cm), less a little for error
+const RB_HALF = 15, RB_TIGHT = 0.8;
 function rbGrid(plan) {
   let G = RB_GRID.get(plan); if (G) return G;
   const n = (plan.walls.match(/-?\d+(\.\d+)?/g) || []).map(Number), xs = n.filter((_, i) => i % 2 === 0), ys = n.filter((_, i) => i % 2);
   const x0 = Math.min(...xs), y0 = Math.min(...ys), x1 = Math.max(...xs), y1 = Math.max(...ys), c = Math.max(x1 - x0, y1 - y0) / 320, w = Math.ceil((x1 - x0) / c) + 16, h = Math.ceil((y1 - y0) / c) + 16, ox = x0 - 8 * c, oy = y0 - 8 * c;
   const cv = document.createElement("canvas"); cv.width = w; cv.height = h;
   const cx = cv.getContext("2d", { willReadFrequently: true }); cx.setTransform(1 / c, 0, 0, 1 / c, -ox / c, -oy / c); cx.fill(new Path2D(plan.walls), "evenodd");
-  const px = cx.getImageData(0, 0, w, h).data, room = new Uint8Array(w * h), wall = new Uint8Array(w * h), far = new Float32Array(w * h).fill(99);
+  const px = cx.getImageData(0, 0, w, h).data, room = new Uint8Array(w * h), wall = new Uint8Array(w * h), far = new Float32Array(w * h).fill(99), edge = new Float32Array(w * h).fill(99);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const i = y * w + x; wall[i] = px[i * 4 + 3] > 110 ? 1 : 0;
     room[i] = plan.rooms.findIndex((r) => rbInside(ox + (x + 0.5) * c, oy + (y + 0.5) * c, r.pts)) + 1;
   }
   // only faces that look into a room count: the robot never sees the outside of the house
-  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x; if (wall[i] && [i - 1, i + 1, i - w, i + w].some((j) => !wall[j] && room[j])) far[i] = 0; }
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x; if (wall[i] && [i - 1, i + 1, i - w, i + w].some((j) => !wall[j] && room[j])) far[i] = edge[i] = 0; }
   // so do the fronts of units and furniture, which the robot sees as walls
   if (plan.furniture) { cx.setTransform(1, 0, 0, 1, 0, 0); cx.clearRect(0, 0, w, h); cx.setTransform(1 / c, 0, 0, 1 / c, -ox / c, -oy / c); for (const b of plan.furniture) cx.fill(new Path2D(rbShape(b)), "evenodd");
     const q = cx.getImageData(0, 0, w, h).data, u = (i) => q[i * 4 + 3] > 110; for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x; if (u(i) && [i - 1, i + 1, i - w, i + w].some((j) => !u(j) && !wall[j] && room[j])) far[i] = 0; } }
   const D = Math.SQRT2;
-  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x; far[i] = Math.min(far[i], far[i - 1] + 1, far[i - w] + 1, far[i - w - 1] + D, far[i - w + 1] + D); }
-  for (let y = h - 2; y > 0; y--) for (let x = w - 2; x > 0; x--) { const i = y * w + x; far[i] = Math.min(far[i], far[i + 1] + 1, far[i + w] + 1, far[i + w + 1] + D, far[i + w - 1] + D); }
-  G = { c, w, h, ox, oy, room, wall, far }; RB_GRID.set(plan, G); return G;
+  for (const f of [far, edge]) {
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x; f[i] = Math.min(f[i], f[i - 1] + 1, f[i - w] + 1, f[i - w - 1] + D, f[i - w + 1] + D); }
+    for (let y = h - 2; y > 0; y--) for (let x = w - 2; x > 0; x--) { const i = y * w + x; f[i] = Math.min(f[i], f[i + 1] + 1, f[i + w] + 1, f[i + w + 1] + D, f[i + w - 1] + D); }
+  }
+  G = { c, w, h, ox, oy, room, wall, far, edge }; RB_GRID.set(plan, G); return G;
 }
 
 /*
@@ -382,7 +386,59 @@ function rbGrid(plan) {
  * in its own room, the walls the robot saw lie on wall faces, and its path never goes through a wall.
  * Rooms alone can't settle it, because furniture makes the robot's rooms smaller than the real ones.
  * t = [a, b, c, d, e, f], as in an SVG matrix, from map pixels to plan units.
+ * Where the rooms lie in one line, a plan can have one room drawn longer than it is, which no single
+ * stretch puts right. Then t.k = { ax, p: [[at, shift], ...] } also moves each doorway to its own place
+ * along that line: x (ax 0) or y (ax 1), with everything between two doorways stretched evenly.
  */
+const rbShift = (k, v) => {
+  const p = k.p, n = p.length - 1; if (v <= p[0][0]) return v + p[0][1]; if (v >= p[n][0]) return v + p[n][1];
+  let i = 1; while (v > p[i][0]) i++; const [a, s] = p[i - 1], [b, e] = p[i]; return v + s + ((e - s) * (v - a)) / (b - a);
+};
+const rbPut = (t, x, y) => { const q = [t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5]]; if (t.k) q[t.k.ax] = rbShift(t.k, q[t.k.ax]); return q; };
+// the path picture on the plan, one piece for each stretch
+function rbTrail(href, w, h, t, id) {
+  const im = `<image href="${href}" width="${w}" height="${h}" transform="matrix(${t.slice(0, 6).join(" ")})"/>`; if (!t.k) return im;
+  const { ax, p } = t.k, cut = [-1e4, ...p.map((q) => q[0]), 1e4]; let o = "";
+  for (let i = 0; i < cut.length - 1; i++) {
+    const a = cut[i], b = cut[i + 1], A = a + (i ? p[i - 1][1] : p[0][1]), B = b + (p[i] || p[i - 1])[1], s = (B - A) / (b - a), m = A - s * a, c = [`-10000`, a - 0.2, 20000, b - a + 0.4];
+    const [x, y, W, H] = ax ? c : [c[1], c[0], c[3], c[2]];
+    o += `<clipPath id="${id}${i}"><rect x="${x}" y="${y}" width="${W}" height="${H}"/></clipPath><g transform="matrix(${ax ? `1 0 0 ${s} 0 ${m}` : `${s} 0 0 1 ${m} 0`})"><g clip-path="url(#${id}${i})">${im}</g></g>`;
+  }
+  return o;
+}
+// rooms in one line along the plan: start each doorway where the map changes colour, then nudge them all.
+// Here the path also has to keep half a robot's width from the walls, which is what finds the doorways.
+function rbBend(near, by, inR, plan, score, nudge) {
+  const L = [...by.values()].filter((g) => g.n > 8).map((g) => { const q = g.ids.flatMap((id) => plan.rooms[id - 1].pts), b = [0, 1].map((a) => [Math.min(...q.map((p) => p[a])), Math.max(...q.map((p) => p[a]))]); return { g, b }; });
+  for (const ax of [1, 0]) {
+    L.sort((p, q) => p.b[ax][0] - q.b[ax][0]);
+    const o = 1 - ax, line = L.length > 2 && L.every((r, i) => !i || (r.b[ax][0] > L[i - 1].b[ax][1] - 10 && Math.min(r.b[o][1], L[i - 1].b[o][1]) - Math.max(r.b[o][0], L[i - 1].b[o][0]) > 0.8 * Math.max(r.b[o][1] - r.b[o][0], L[i - 1].b[o][1] - L[i - 1].b[o][0])));
+    if (!line) continue;
+    const sx = Math.hypot(near.t[0], near.t[2]), sy = Math.hypot(near.t[1], near.t[3]);
+    let t = nudge(near.t, 0, 0, 0, ax ? 1 : sy / sx, ax ? sx / sy : 1); // a robot's map is true to scale, so begin with no stretch
+    const v = L.map((r) => inR.filter((q) => q[2] === r.g).map((q) => rbPut(t, q[0], q[1])[ax]).sort((a, b) => a - b)), pc = (a, f) => a[Math.floor((a.length - 1) * f)];
+    const p = []; for (let i = 1; i < L.length; i++) { const at = (pc(v[i - 1], 0.99) + pc(v[i], 0.01)) / 2; p.push([at, (L[i - 1].b[ax][1] + L[i].b[ax][0]) / 2 - at]); }
+    const ok = (u) => u.k.p.every(([a, d], i, q) => !i || (a > q[i - 1][0] && Math.abs(Math.log((a + d - q[i - 1][0] - q[i - 1][1]) / (a - q[i - 1][0]))) < 0.36));
+    const move = (u, i, d, o = 0) => { const c = u.slice(); c.k = { ax, p: u.k.p.map((q, j) => (i < 0 || i === j ? [q[0] + o, q[1] + d] : q)) }; return c; };
+    const side = (u, d) => (ax ? nudge(u, d, 0, 0, 1, 1) : nudge(u, 0, d, 0, 1, 1));
+    const climb = (t, m, end) => {
+      let best = score(t, 2, RB_TIGHT);
+      for (; m > end; m *= 0.6) for (let go = true, n = 0; go && n < 12; n++) {
+        go = false;
+        const all = [move(t, -1, m), move(t, -1, -m), ...p.flatMap((_, i) => [move(t, i, m), move(t, i, -m), move(t, i, -m, m), move(t, i, m, -m)]), side(t, m), side(t, -m)];
+        for (const u of all) { if (!ok(u)) continue; const q = score(u, 2, RB_TIGHT); if (q > best) { best = q; t = u; go = true; } }
+      }
+      return { t, best };
+    };
+    // the app can split two rooms a little to one side of the door, so look on both sides of the split
+    const from = [], off = [-40, -20, 0, 20, 40];
+    const each = (i, q) => { if (i === p.length) { const u = t.slice(); u.k = { ax, p: q }; if (ok(u)) from.push({ t: u, v: score(u, 4, RB_TIGHT) }); return; } for (const o of p.length > 3 ? [0] : off) each(i + 1, [...q, [p[i][0] + o, p[i][1] - o]]); };
+    each(0, []); if (!from.length) return null;
+    t = from.sort((a, b) => b.v - a.v).slice(0, 8).map((u) => climb(u.t, 20, 4)).sort((a, b) => b.best - a.best).slice(0, 2).map((u) => climb(u.t, 6, 1)).sort((a, b) => b.best - a.best)[0].t;
+    return { t, v: score(t, 1.5), tight: score(t, 1.5, RB_TIGHT) };
+  }
+  return null;
+}
 function rbFit(px, w, h, groups, plan, prev) {
   const G = rbGrid(plan), by = new Map(groups.map((g) => [g.key, { ids: g.ids.map((id) => plan.rooms.findIndex((r) => r.id === id) + 1), n: 0, x: 0, y: 0 }]));
   const step = Math.max(1, Math.round(Math.sqrt((w * h) / 250000))), inR = [], onW = [], onP = [];
@@ -395,11 +451,11 @@ function rbFit(px, w, h, groups, plan, prev) {
   const used = [...by.values()].filter((g) => g.n > 8);
   if (used.length < 2 || used.length * 2 < by.size) return null;
   const thin = (a, n) => { const k = Math.max(1, a.length / n), o = []; for (let i = 0; i < a.length; i += k) o.push(a[Math.floor(i)]); return o; };
-  const A = thin(inR, 1000), B = thin(onW, 1000), C = thin(onP, 700), at = (t, x, y) => { const X = Math.floor((t[0] * x + t[2] * y + t[4] - G.ox) / G.c), Y = Math.floor((t[1] * x + t[3] * y + t[5] - G.oy) / G.c); return X < 1 || Y < 1 || X >= G.w - 1 || Y >= G.h - 1 ? 0 : Y * G.w + X; };
+  const A = thin(inR, 1000), B = thin(onW, 1000), C = thin(onP, 700), at = (t, x, y) => { const q = rbPut(t, x, y), X = Math.floor((q[0] - G.ox) / G.c), Y = Math.floor((q[1] - G.oy) / G.c); return X < 1 || Y < 1 || X >= G.w - 1 || Y >= G.h - 1 ? 0 : Y * G.w + X; };
   const rooms = (t) => { let k = 0; for (const [x, y, g] of A) { const i = at(t, x, y); if (g.ids.includes(G.room[i])) k += G.wall[i] ? 0.5 : 1; } return k / A.length; };
-  const score = (t, s) => {
+  const score = (t, s, tight = 0) => {
     let k = 0, b = 0; for (const [x, y] of B) { const f = G.far[at(t, x, y)]; k += Math.exp((-f * f) / (2 * s * s)); }
-    for (const [x, y] of C) { const i = at(t, x, y); if (G.wall[i] || !G.room[i]) b++; }
+    for (const [x, y] of C) { const i = at(t, x, y); b += G.wall[i] || !G.room[i] ? 1 : tight * Math.max(0, 1 - (G.edge[i] * G.c) / RB_HALF); }
     return rooms(t) + (B.length ? k / B.length : 0) - (C.length ? (1.5 * b) / C.length : 0) - 0.8 * Math.abs(Math.log(Math.hypot(t[0], t[2]) / Math.hypot(t[1], t[3])));
   };
   // first guess from the middles of the rooms both have
@@ -410,7 +466,7 @@ function rbFit(px, w, h, groups, plan, prev) {
   for (const p of pairs) { const x = p.x - mx, y = p.y - my, X = p.X - Mx, Y = p.Y - My; d += p.w * (x * x + y * y); a += p.w * (x * X + y * Y); b += p.w * (x * Y - y * X); }
   a /= d; b /= d;
   // every nudge works about the middle of the rooms: sideways, up, turn, and stretch along or across
-  const nudge = (t, dx, dy, r, sx, sy) => { const c = Math.cos(r), s = Math.sin(r), X = t[0] * mx + t[2] * my + t[4], Y = t[1] * mx + t[3] * my + t[5], m = [c * sx, s * sx, -s * sy, c * sy], u = [t[0] * m[0] + t[1] * m[2], t[0] * m[1] + t[1] * m[3], t[2] * m[0] + t[3] * m[2], t[2] * m[1] + t[3] * m[3]]; return [...u, X + dx - u[0] * mx - u[2] * my, Y + dy - u[1] * mx - u[3] * my]; };
+  const nudge = (t, dx, dy, r, sx, sy) => { const c = Math.cos(r), s = Math.sin(r), X = t[0] * mx + t[2] * my + t[4], Y = t[1] * mx + t[3] * my + t[5], m = [c * sx, s * sx, -s * sy, c * sy], u = [t[0] * m[0] + t[1] * m[2], t[0] * m[1] + t[1] * m[3], t[2] * m[0] + t[3] * m[2], t[2] * m[1] + t[3] * m[3]]; const v = [...u, X + dx - u[0] * mx - u[2] * my, Y + dy - u[1] * mx - u[3] * my]; v.k = t.k; return v; };
   const climb = (t, m, end, s0, free) => {
     let best = -9; const size = Math.hypot(t[0], t[1]);
     for (let r = m / 400; m > end; m *= 0.6, r *= 0.6) {
@@ -431,10 +487,11 @@ function rbFit(px, w, h, groups, plan, prev) {
   // the same map a little later: keep the line-up, so the path doesn't twitch and nothing is worked out twice
   if (prev && last > prev.v - 0.08) return { ...prev, w, h, score: rooms(prev.t), at: (x, y) => G.room[at(prev.t, x, y)] };
   const near = from.map((t) => climb(t, 30, 9, 2)).sort((p, q) => q.v - p.v).slice(0, 5).map((x) => climb(x.t, 14, 1, 1.5, true)).sort((p, q) => q.v - p.v)[0];
+  const bent = rbBend(near, by, inR, plan, score, nudge), best = bent && bent.tight > score(near.t, 1.5, RB_TIGHT) + 0.03 ? bent : near;
   // a different floor can be squeezed to fit, but its rooms come out the wrong size or its walls don't meet the plan's
-  const size = (used.reduce((k, g) => k + g.n, 0) * step * step * Math.abs(near.t[0] * near.t[3] - near.t[1] * near.t[2])) / used.reduce((k, g) => k + g.ids.reduce((q, id) => q + rbCentre(plan.rooms[id - 1].pts)[2], 0), 0);
-  if (rooms(near.t) < 0.75 || near.v < 0.8 || size < 0.3 || size > 1.3) return null;
-  return { t: near.t, w, h, score: rooms(near.t), v: near.v, at: (x, y) => G.room[at(near.t, x, y)] };
+  const size = ((used.reduce((k, g) => k + g.n, 0) + onP.length) * step * step * Math.abs(best.t[0] * best.t[3] - best.t[1] * best.t[2])) / used.reduce((k, g) => k + g.ids.reduce((q, id) => q + rbCentre(plan.rooms[id - 1].pts)[2], 0), 0);
+  if (rooms(best.t) < 0.75 || best.v < 0.8 || size < 0.3 || size > 1.3) return null;
+  return { t: best.t, w, h, score: rooms(best.t), v: best.v, at: (x, y) => G.room[at(best.t, x, y)] };
 }
 
 /* ---------- the popup ---------- */
@@ -594,9 +651,9 @@ class RoborockPanel extends RbButtons(HTMLElement) {
       cx.putImageData(im, 0, 0);
       const blob = await new Promise((ok) => cv.toBlob(ok)); if (!this.isConnected) return;
       const old = this._href; this._href = URL.createObjectURL(blob);
-      rbSet(E.trail, any ? `<image href="${this._href}" width="${w}" height="${h}" transform="matrix(${t.join(" ")})"/>` : "");
+      rbSet(E.trail, any ? rbTrail(this._href, w, h, t, "rbk") : "");
       if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
-      if (n > 30) { bx /= n; by /= n; this._bot = [t[0] * bx + t[2] * by + t[4], t[1] * bx + t[3] * by + t[5]]; } else this._bot = null;
+      if (n > 30) { bx /= n; by /= n; this._bot = rbPut(t, bx, by); } else this._bot = null;
       this._drawPlan(); this._el.trail.style.opacity = R.out ? 0.9 : this._sel.length ? 0 : 0.35;
     } catch { this._mapAt = null; setTimeout(() => { if (this.isConnected) this._update(true); }, 30000); } finally {
       this._mapBusy = false;

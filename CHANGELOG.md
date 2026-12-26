@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.3
+
+- Where a floor's rooms lie in one line, each doorway is now lined up by itself, so a plan with one room drawn longer than the robot measures it no longer pushes the path through the walls.
+
 ## v0.1.2
 
 - The popup's floorplan shows the units, furniture and stairs from your plan file, so the gaps in the path make sense.
