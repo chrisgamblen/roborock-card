@@ -7,7 +7,7 @@
  * Everything is found from the vacuum's own device in Home Assistant, so a robot or dock
  * without a feature simply doesn't show it.
  */
-const RB_VERSION = "0.1.11";
+const RB_VERSION = "1.2.0";
 const RB_ARM = 5000;       // how long a quick clean waits for the second tap
 const RB_HOLD = 5000;      // how long an accepted button stays lit when nothing reports back
 // browser_mod fills the screen at these sizes, but its wide style would keep the width below and leave a gap on the right
@@ -623,7 +623,7 @@ class RoborockPanel extends RbButtons(HTMLElement) {
       .walls{fill:color-mix(in srgb,var(--m) 75%,var(--card-background-color,#000));pointer-events:none}
       .furn{pointer-events:none;fill:color-mix(in srgb,var(--t) 9%,transparent);stroke:var(--m);stroke-opacity:.45;stroke-width:1.5;stroke-linejoin:round}.furn .line{fill:none}
       .rm{fill:transparent}.can .rm.has{cursor:pointer}.can .rm.has:hover{fill:color-mix(in srgb,var(--t) 6%,transparent)}
-      .rm.sel,.can .rm.sel:hover{fill:color-mix(in srgb,var(--p) 20%,transparent)}.rm.done{fill:color-mix(in srgb,var(--g) 13%,transparent)}.rm:focus-visible{outline:none;stroke:var(--p);stroke-width:5}
+      .rm.sel,.can .rm.sel:hover{fill:color-mix(in srgb,var(--p) 20%,transparent)}.rm.done{fill:color-mix(in srgb,var(--g) 13%,transparent)}.rm,.rm:focus,.rm:focus-visible{outline:none}.keys .rm:focus{stroke:var(--p);stroke-width:5}
       text{fill:var(--m);text-anchor:middle;dominant-baseline:middle;pointer-events:none;paint-order:stroke;stroke:var(--card-background-color,#0e182e);stroke-width:.25em;stroke-linejoin:round}text.sel{fill:var(--p)}text.done{fill:var(--g)}
       .load{position:absolute;inset:0;display:grid;place-items:center;font-size:12px;color:var(--m)}.trail{pointer-events:none;transition:opacity .4s}.dot{color:var(--p);pointer-events:none;transition:transform .8s}.dot.warn{color:var(--w)}.dot.rest{color:var(--m)}.dot.home{color:var(--g)}.dot.off{opacity:.6;color:var(--m)}
       .k,.d,.dot{--gr:color-mix(in srgb,var(--t) 3%,var(--card-background-color,#0e182e))}.halo{fill:url(#rb-glow);opacity:.45}.gs{stop-color:var(--g)}
@@ -641,6 +641,9 @@ class RoborockPanel extends RbButtons(HTMLElement) {
     const $ = (s) => this.shadowRoot.querySelector(s);
     this._el = { bot: $(".hd .bot"), hd: $(".hd"), two: $(".two"), load: $(".load"), name: $(".hd b"), sub: $(".hd .tx span"), tabs: $(".tabs"), pic: $(".pic"), svg: $(".pic>svg"), cam: $(".cam"), rooms: $(".r"), furn: $(".furn"), trail: $(".trail"), walls: $(".walls"), dot: $(".d"), dock: $(".k"), text: $(".t"), stats: $(".st3"), ctl: $(".ctl"), folds: $(".folds") };
     this.shadowRoot.addEventListener("click", (e) => { const b = e.target.closest?.("[data-a]"); if (b && !b.disabled) this._tap(b.dataset.a); });
+    // only the keyboard needs to see which room it is on. Browsers also frame a room that was clicked, once it is redrawn.
+    this.shadowRoot.addEventListener("pointerdown", () => this._el.svg.classList.remove("keys"), true);
+    for (const t of ["keydown", "keyup"]) this.shadowRoot.addEventListener(t, () => this._el.svg.classList.add("keys"), true);
     this.shadowRoot.addEventListener("keydown", (e) => { const b = e.target.closest?.(".rm[data-a]"); if (b && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); this._tap(b.dataset.a); } });
   }
 

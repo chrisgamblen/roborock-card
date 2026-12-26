@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.2.0
+
+- No frame around the rooms you pick on the floorplan. With a keyboard, the room you are on still gets an outline.
+
 ## v0.1.11
 
 - No thick white border around the card while the dashboard loads.
