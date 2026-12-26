@@ -1,6 +1,6 @@
 # Roborock card
 
-Version 0.1.6. A slim card for one Roborock robot, and a popup with your floorplan and all its controls. It uses Home Assistant's built-in [Roborock integration](https://www.home-assistant.io/integrations/roborock/), and browser_mod for the popup. Without browser_mod, the controls open under the row instead.
+Version 0.1.7. A slim card for one Roborock robot, and a popup with your floorplan and all its controls. It uses Home Assistant's built-in [Roborock integration](https://www.home-assistant.io/integrations/roborock/), and browser_mod for the popup. Without browser_mod, the controls open under the row instead.
 
 ## Install with HACS
 
@@ -28,12 +28,14 @@ Without `plan`, the popup lists the rooms as buttons.
 - Dock, pause, carry on and find act at once.
 - Pause and Dock appear as soon as a clean is sent, before Home Assistant has noticed that the robot is moving.
 
+- The icon shows the robot on its dock with a green glow when it's home, pulsing while it charges, and from above when it's out. The robot's model and what its dock can do decide the drawing.
+
 ## The popup
 
 - Pick rooms with the buttons or on the plan, then tap **Clean**. With none picked, it cleans the whole floor.
 - With the mop fitted, choose the mop route and water level, unless the job is vacuum only. If a route or level is set room by room in the Roborock app, it says so, and picking one here replaces that.
 - While it cleans, the plan shows its path and position, and ticks rooms it has spent at least 45 seconds in. The picture comes from Roborock about every 30 seconds.
-- When docked, the last path stays on the plan, faded, with a grey dot where the robot is parked.
+- When docked, the last path stays on the plan, faded, with the robot on its dock.
 - Parts, dock and settings show only what Home Assistant has for that robot.
 
 ## Options

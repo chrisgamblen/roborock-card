@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.7
+
+- New icons. When home, the robot stands on its own kind of dock: a washing station, a bin-emptying dock or a plain charging plate. When out, it's seen from above, with its laser turning while it cleans.
+- A green glow when docked. It pulses while charging and stays steady once full.
+- The floorplan shows the robot and dock from above, with the dock against the nearest wall, and the empty dock while the robot is out.
+
 ## v0.1.6
 
 - The plan shows where the robot is parked when it is docked, as a grey dot.

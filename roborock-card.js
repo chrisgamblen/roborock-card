@@ -7,7 +7,7 @@
  * Everything is found from the vacuum's own device in Home Assistant, so a robot or dock
  * without a feature simply doesn't show it.
  */
-const RB_VERSION = "0.1.6";
+const RB_VERSION = "0.1.7";
 const RB_ARM = 5000;       // how long a quick clean waits for the second tap
 const RB_HOLD = 5000;      // how long an accepted button stays lit when nothing reports back
 const RB_DWELL = 45000;    // time in a room before it counts as cleaned, not just crossed
@@ -23,8 +23,43 @@ const RB_IC = {
   check: rbSvg(`<path d="M5 12.5l4.5 4.5L19 7.5" ${RB_L}/>`),
   find: rbSvg(`<g ${RB_L}><path d="M4 10v4h4l5 4V6L8 10z"/><path d="M16.5 9a4 4 0 0 1 0 6M19 6.5a8 8 0 0 1 0 11"/></g>`),
   close: rbSvg(`<path d="M6 6l12 12M18 6L6 18" ${RB_L}/>`),
-  bot: '<svg class="bot" viewBox="0 0 34 34" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="17" cy="17" r="14"/><circle cx="17" cy="14" r="5"/><path d="M5.5 25h23" opacity=".5"/></g><circle cx="17" cy="14" r="1.8" fill="currentColor"/></svg>',
 };
+/*
+ * The robot and its dock. On the card and popup the robot stands on its dock when home, seen from the front, and is
+ * seen from above when out. On the floorplan both are always seen from above.
+ * robot: flat (no laser tower), cams (two cameras on the front) or tower. dock: station (washes mops), bin (only empties) or plate.
+ */
+const RB_ART = (() => {
+  const T = 'fill="currentColor" fill-opacity=".14"', B = 'fill="var(--card-background-color,#0e182e)"', D = 'fill="currentColor" stroke="none"';
+  const wrap = (x) => `<svg viewBox="2.5 2.5 43 43" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${x}</g></svg>`;
+  const solid = (tag) => `<${tag} ${B}/><${tag} ${T}/>`, dots = (xs, y, r) => xs.map((x) => `<circle cx="${x}" cy="${y}" r="${r}" ${D}/>`).join("");
+  const above = (bot, busy) => {
+    const flat = bot === "flat", cams = bot === "cams", y = flat ? 31 : 25.5, r = flat ? 4.6 : 7;
+    return `<circle cx="24" cy="24" r="19.5" ${T}/><path d="${cams ? "M9.4 17.2A16 16 0 0 1 16.4 9.9M31.6 9.9A16 16 0 0 1 38.6 17.2" : "M9.4 17.2A16 16 0 0 1 38.6 17.2"}" opacity=".55"/>`
+      + (flat ? dots([24], 8.6, 1.7) : dots([18.5, 24, 29.5], 13.6, 1.35)) + (cams ? dots([20.8, 27.2], 8.2, 1.7) : "") + (bot === "tower" ? '<path d="M5.2 28.5H17.4M30.6 28.5H42.8" opacity=".45"/>' : "")
+      + `<circle cx="24" cy="${y}" r="${r}"${flat && !busy ? ' opacity=".6"' : ""}/>` + (busy ? `<path class="sweep" style="transform-origin:24px ${y}px" d="M24 ${y}v${1 - r}" stroke-width="2"/>` : flat ? "" : dots([24], y, 1.7));
+  };
+  const docks = {
+    station: `<path d="M14 5.5h20a6.5 6.5 0 0 1 6.5 6.5v31h-33V12A6.5 6.5 0 0 1 14 5.5z" ${T}/><path d="M7.5 14.5h33" opacity=".5"/><path d="M12 43V34.5a4 4 0 0 1 4-4h16a4 4 0 0 1 4 4V43" opacity=".7"/><path d="M22 22.5h4" stroke-width="2.2"/>`,
+    bin: `<rect x="11.5" y="6.5" width="12" height="30" rx="5" ${T}/><rect x="24.5" y="6.5" width="12" height="30" rx="5" ${T}/><path d="M11.5 14h12M24.5 14h12" opacity=".5"/><path d="M7 43l2.6-6.5h28.8L41 43z" ${T}/>`,
+    plate: `<path d="M12.5 26.5V20a4.5 4.5 0 0 1 4.5-4.5h14a4.5 4.5 0 0 1 4.5 4.5v6.5" ${T}/><path d="M4 36h40" opacity=".6"/>`,
+  };
+  const at = { station: [27, 36.3, 6.7, 3], bin: [32, 34.8, 8.2, 3.4], plate: [38, 26.8, 9.2, 4] }; // the parked robot's width, top, height and corner
+  const home = (bot, dock) => {
+    const [w, y, h, r] = at[dock], m = y + h / 2 + 0.1;
+    return docks[dock] + (bot === "flat" ? "" : `<path d="M19 ${y}v-1.3a1.8 1.8 0 0 1 1.8-1.8h6.4a1.8 1.8 0 0 1 1.8 1.8v1.3" ${B}/>`) + solid(`rect x="${24 - w / 2}" y="${y}" width="${w}" height="${h}" rx="${r}"`)
+      + (bot === "cams" ? dots([20.8, 27.2], m, 1.5) : bot === "flat" ? `<path d="M22.6 ${m}h2.8" stroke-width="2"/>` : `<path d="M${24 - w / 2 + 4.5} ${m + 0.3}h${w - 9}" opacity=".5"/>`);
+  };
+  /* for the floorplan: the robot's middle is 0,0 and its radius 1, with the wall above it */
+  const back = { station: 2.02, bin: 1.78, plate: 1.5 };
+  const box = (x, y, w, h, r) => `<rect class="pd" x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}"/>`;
+  const plan = (bot, dock, parked) => {
+    const body = `<circle class="pr" r="1"/>` + (bot === "flat" ? '<circle class="pl" cy="-.4" r=".22"/>' : '<circle class="pl" r=".36"/>');
+    if (!dock) return body;
+    return (parked ? body + '<path class="pl" d="M-.52 .58A.78 .78 0 0 0 .52 .58"/>' : '<circle class="pe" r="1"/>') + (dock === "station" ? box(-1.16, -2, 2.32, 1.5, 0.34) + '<path class="pl" d="M-1.16 -1.45H1.16"/>' : dock === "bin" ? box(-1.1, -1.76, 2.2, 1.0, 0.34) + '<circle class="pl" cx="-.5" cy="-1.26" r=".26"/><circle class="pl" cx=".5" cy="-1.26" r=".26"/>' : box(-0.7, -1.48, 1.4, 0.6, 0.2));
+  };
+  return { above: (b, busy) => wrap(above(b, busy)), home: (b, d) => wrap(home(b, d)), dock: (d) => wrap(d === "plate" ? docks.plate + '<path d="M24.9 23l-3 4h4.2l-3 4" stroke-width="1.5"/>' : docks[d]), plan, back };
+})();
 const rbMdi = (n) => `<ha-icon icon="mdi:${n}"></ha-icon>`;
 const RB_ROOM_ICONS = [[/kitchen/, "countertop-outline"], [/living|lounge|sitting|snug/, "sofa-outline"], [/play|nursery/, "toy-brick-outline"], [/dining/, "silverware-fork-knife"], [/ensuite|en suite|bath|shower/, "shower"], [/loo\b|toilet|\bwc\b|cloak/, "toilet"], [/porch|entrance|entry/, "door"], [/landing|stair/, "stairs"], [/hall|corridor/, "coat-rack"], [/utility|laundry/, "washing-machine"], [/office|study/, "desk"], [/gym/, "dumbbell"], [/garage/, "garage"], [/bed|master|guest|room/, "bed-outline"]];
 const rbRoomIcon = (name) => rbMdi((RB_ROOM_ICONS.find(([re]) => re.test(name.toLowerCase())) || [0, "floor-plan"])[1]);
@@ -51,7 +86,7 @@ class RbRobot {
   _index() {
     const h = this.hass, ents = h.entities || {}, dev = ents[this.id]?.device_id, own = (h.devices?.[dev]?.identifiers || []).find((x) => x[0] === "roborock")?.[1];
     const dock = own && Object.values(h.devices || {}).find((d) => (d.identifiers || []).some((x) => x[0] === "roborock" && x[1] === `${own}_dock`))?.id;
-    const pre = this.id.split(".")[1] + "_", ix = {};
+    const pre = this.id.split(".")[1] + "_", ix = { model: `${h.devices?.[dev]?.model || ""} ${this.a.friendly_name || ""} ${this.id.replace(/_/g, " ")}` };
     const put = (k, id) => { if (!(k in ix)) ix[k] = id; };
     const ids = dev ? Object.keys(ents).filter((e) => ents[e].device_id && (ents[e].device_id === dev || ents[e].device_id === dock)) : [];
     for (const e of ids) if (ents[e].translation_key) put(`${e.split(".")[0]}.${ents[e].translation_key}`, e);
@@ -69,6 +104,14 @@ class RbRobot {
   hours(...keys) { const m = this.mins(...keys); return m == null ? null : m / 60; }
 
   get name() { return (this.a.friendly_name || this.id.split(".")[1]).replace(/^Roborock\s+/i, ""); }
+  // which drawing fits this robot and its dock
+  get art() { const m = this.ix.model; return { bot: /saros|curv|slim/i.test(m) ? "flat" : /maxv/i.test(m) ? "cams" : "tower", dock: this.eid("switch.mop_washing", "switch.mop_drying") ? "station" : this.eid("switch.dust_emptying") ? "bin" : "plate" }; }
+  get home() { return ["docked", "washing"].includes(this.phase); }
+  // the big icon: [html, classes]
+  icon() {
+    const { bot, dock } = this.art, p = this.phase, bad = (!!this.fault && p !== "starting") || p === "offline", busy = p === "cleaning" || p === "starting";
+    return [this.home ? RB_ART.home(bot, dock) : RB_ART.above(bot, p === "cleaning"), bad ? "bad" : this.home ? "home" + (p === "docked" && this.battery != null && this.battery < 100 ? " pulse" : "") : busy || p === "returning" ? "busy" : p === "paused" ? "bad" : ""];
+  }
   get offline() { return rbBad(this.st); }
   get running() { return this.s("binary_sensor.in_cleaning", "binary_sensor.cleaning")?.state === "on"; }
   // cleaning, paused, returning, error, washing (back at the dock in the middle of a job), docked, idle, offline
@@ -176,7 +219,10 @@ const RB_CSS = `
   .btn.no{color:var(--e);border-color:color-mix(in srgb,var(--e) 55%,transparent);background:color-mix(in srgb,var(--e) 12%,transparent);transition-duration:.08s}
   .btn.q{border:0;background:none;color:var(--m)}.btn.q svg{width:18px;height:18px}
   .top{display:flex;align-items:center;gap:10px;cursor:pointer}
-  .bot{width:34px;height:34px;flex:none;color:var(--m)}.busy .bot{color:var(--p)}.bad .bot{color:var(--w)}
+  .bot{position:relative;display:block;width:38px;height:38px;flex:none;color:var(--m)}.bot svg{position:relative;width:100%;height:100%}.bot.busy{color:var(--p)}.bot.bad{color:var(--w)}.bot.home{color:var(--g)}
+  .bot.home::before{content:"";position:absolute;inset:-9px;border-radius:50%;pointer-events:none;opacity:.38;background:radial-gradient(closest-side,color-mix(in srgb,var(--g) 60%,transparent),transparent)}
+  .bot.pulse::before,.halo.pulse{animation:rb-br 3.2s ease-in-out infinite}@keyframes rb-br{0%,100%{opacity:.12}50%{opacity:.75}}.sweep{animation:rb-sw 3.5s linear infinite}@keyframes rb-sw{to{transform:rotate(360deg)}}
+  @media(prefers-reduced-motion:reduce){.bot.pulse::before,.halo.pulse,.sweep{animation:none}}
   .tx{flex:1;min-width:0}.tx b,.tx span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .tx b{font-weight:500;font-size:var(--card-primary-font-size,14px);line-height:var(--card-primary-line-height,20px)}
   .tx span{font-size:var(--card-secondary-font-size,12px);line-height:var(--card-secondary-line-height,18px);color:var(--m);font-variant-numeric:tabular-nums}
@@ -256,9 +302,9 @@ class RoborockCard extends RbButtons(HTMLElement) {
       .arm,.arm.lit{color:var(--w);border-color:color-mix(in srgb,var(--w) 55%,transparent);background:color-mix(in srgb,var(--w) 12%,transparent)}.arm .f{position:absolute;inset:0;overflow:hidden;border-radius:9px}.arm .f i{position:absolute;left:0;right:0;bottom:0;height:2px;background:var(--w);transform-origin:0 50%;animation:arm ${RB_ARM}ms linear both}
       @keyframes arm{to{transform:scaleX(0)}}.ask{min-width:86px}
       roborock-panel{border-top:1px solid var(--l)}
-    </style><ha-card><div class="in"><div class="top" tabindex="0" role="button" aria-label="Open robot controls">${RB_IC.bot}<div class="tx"><b></b><span></span></div><div class="row act"></div></div></div><div class="rooms" hidden></div><div class="bar edge" hidden><i></i></div></ha-card>`;
+    </style><ha-card><div class="in"><div class="top" tabindex="0" role="button" aria-label="Open robot controls"><span class="bot"></span><div class="tx"><b></b><span></span></div><div class="row act"></div></div></div><div class="rooms" hidden></div><div class="bar edge" hidden><i></i></div></ha-card>`;
     const $ = (s) => this.shadowRoot.querySelector(s);
-    this._el = { card: $("ha-card"), top: $(".top"), name: $("b"), sub: $(".tx span"), act: $(".act"), rooms: $(".rooms"), edge: $(".edge"), fill: $(".edge i") };
+    this._el = { bot: $(".bot"), card: $("ha-card"), top: $(".top"), name: $("b"), sub: $(".tx span"), act: $(".act"), rooms: $(".rooms"), edge: $(".edge"), fill: $(".edge i") };
     this.shadowRoot.addEventListener("click", (e) => {
       const b = e.target.closest?.("[data-a]");
       if (b) { this._tap(b.dataset.a); return; }
@@ -281,7 +327,7 @@ class RoborockCard extends RbButtons(HTMLElement) {
     this._wasPhase = p;
     const nm = this._cfg.name || R.name; rbLine(E.name, rbEsc(nm));
     this._line();
-    E.card.classList.toggle("busy", p === "cleaning" || p === "starting"); E.card.classList.toggle("bad", (!!R.fault && p !== "starting") || p === "offline");
+    const [art, look] = R.icon(); rbSet(E.bot, art); E.bot.className = `bot ${look}`;
     this._buttons();
     const pc = R.progress; E.edge.hidden = pc == null; if (pc != null) E.fill.style.transform = `scaleX(${Math.min(100, pc) / 100})`;
     if (this._cfg.show_rooms && !R.offline) this._loadRooms();
@@ -556,20 +602,21 @@ class RoborockPanel extends RbButtons(HTMLElement) {
       .rm{fill:transparent}.can .rm.has{cursor:pointer}.can .rm.has:hover{fill:color-mix(in srgb,var(--t) 6%,transparent)}
       .rm.sel,.can .rm.sel:hover{fill:color-mix(in srgb,var(--p) 20%,transparent)}.rm.done{fill:color-mix(in srgb,var(--g) 13%,transparent)}.rm:focus-visible{outline:none;stroke:var(--p);stroke-width:5}
       text{fill:var(--m);text-anchor:middle;dominant-baseline:middle;pointer-events:none;paint-order:stroke;stroke:var(--card-background-color,#0e182e);stroke-width:.25em;stroke-linejoin:round}text.sel{fill:var(--p)}text.done{fill:var(--g)}
-      .load{position:absolute;inset:0;display:grid;place-items:center;font-size:12px;color:var(--m)}.trail{pointer-events:none;transition:opacity .4s}.dot{fill:var(--p);stroke:var(--card-background-color,#0e182e);pointer-events:none;transition:transform .8s}.dot.warn{fill:var(--w)}.dot.rest{fill:var(--m)}
+      .load{position:absolute;inset:0;display:grid;place-items:center;font-size:12px;color:var(--m)}.trail{pointer-events:none;transition:opacity .4s}.dot{color:var(--p);pointer-events:none;transition:transform .8s}.dot.warn{color:var(--w)}.dot.rest{color:var(--m)}.dot.home{color:var(--g)}.dot.off{opacity:.6;color:var(--m)}
+      .pr,.pd{fill:currentColor;stroke:var(--card-background-color,#0e182e);stroke-width:.16}.pl{fill:none;stroke:var(--card-background-color,#0e182e);stroke-width:.17}.pe{fill:none;stroke:currentColor;stroke-width:.14;stroke-dasharray:.32 .3}.halo{fill:var(--g);opacity:.2;filter:blur(.35px)}
       .st3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.st3 div{border:1px solid var(--l);border-radius:12px;padding:8px 10px;font-size:12px;color:var(--m);font-variant-numeric:tabular-nums}.st3 b{display:block;font-size:17px;line-height:24px;font-weight:500;color:var(--t);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       .lab{font-size:12px;color:var(--m);display:flex;justify-content:space-between;gap:12px}.lab span:first-child{display:flex;align-items:center;gap:8px}.lab span:last-child{text-align:right}.lab .warn{color:var(--w)}
       .eq{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(min-content,1fr);gap:8px}.eq.wrap{grid-auto-flow:row;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 8px}.eq .btn{width:100%;min-width:0;padding:0 4px}.chips{display:flex;flex-wrap:wrap;gap:10px 8px}.go{flex:1;min-width:0}.btn.go:not(.no){color:var(--g);border-color:color-mix(in srgb,var(--g) 55%,transparent);background:color-mix(in srgb,var(--g) 12%,transparent)}.btn.go.lit{background:color-mix(in srgb,var(--g) 24%,transparent)}.go span{overflow:hidden;text-overflow:ellipsis}
-      .fold{display:flex;align-items:center;gap:12px;width:100%;min-height:44px;padding:0 14px;border:0;border-top:1px solid var(--l);background:none;text-align:left}.fold ha-icon{width:18px;height:18px;--mdc-icon-size:18px;color:var(--m)}.fold ha-icon:last-child{margin-left:-4px;transition:transform .2s}.fold.open ha-icon:last-child{transform:rotate(180deg)}.fold span{margin-left:auto;font-size:12px;color:var(--m)}.fold span.warn{color:var(--w)}.fold+.sec{border-top:0;padding-top:4px}
+      .fold{display:flex;align-items:center;gap:12px;width:100%;min-height:44px;padding:0 14px;border:0;border-top:1px solid var(--l);background:none;text-align:left}.fold ha-icon{width:18px;height:18px;--mdc-icon-size:18px;color:var(--m)}.fold ha-icon:last-child{margin-left:-4px;transition:transform .2s}.fold.open ha-icon:last-child{transform:rotate(180deg)}.fold span{margin-left:auto;font-size:12px;color:var(--m)}.fold span.warn{color:var(--w)}.fold .di{width:22px;height:22px;margin:0 -2px;flex:none}.fold+.sec{border-top:0;padding-top:4px}
       .part{display:grid;grid-template-columns:92px 1fr 62px;gap:10px;align-items:center;font-size:12px;color:var(--m)}.part span:last-child{text-align:right}.part i{background:var(--g)}.part.low i{background:var(--w)}.part.low span:last-child{color:var(--w)}
       .set{display:flex;align-items:center;gap:12px}.set>div{flex:1}.set ha-icon{width:18px;height:18px;--mdc-icon-size:18px;color:var(--m)}.set small{display:block;font-size:12px;line-height:18px;color:var(--m)}
       @container(max-width:599px){.hd,.left,.sec,.fold{padding-left:6px;padding-right:6px}}
       @media(prefers-reduced-motion:reduce){.dot,.trail,.bar i,.fold ha-icon:last-child{transition:none}}
-    </style><div class="hd">${RB_IC.bot}<div class="tx"><b></b><span></span></div>${rbBtn("close", "q", RB_IC.close, "Close")}</div>
-    <div class="two"><div class="left"><div class="row tabs" hidden></div><div class="pic"><svg preserveAspectRatio="xMidYMid meet" role="group" aria-label="Floorplan"><g class="r"></g><g class="furn"></g><g class="trail"></g><path class="walls" fill-rule="evenodd"/><g class="d"></g><g class="t"></g></svg><div class="load" hidden>Loading…</div></div><div class="pic cam" hidden></div><div class="st3"></div></div>
+    </style><div class="hd"><span class="bot"></span><div class="tx"><b></b><span></span></div>${rbBtn("close", "q", RB_IC.close, "Close")}</div>
+    <div class="two"><div class="left"><div class="row tabs" hidden></div><div class="pic"><svg preserveAspectRatio="xMidYMid meet" role="group" aria-label="Floorplan"><g class="r"></g><g class="furn"></g><g class="trail"></g><path class="walls" fill-rule="evenodd"/><g class="k"></g><g class="d"></g><g class="t"></g></svg><div class="load" hidden>Loading…</div></div><div class="pic cam" hidden></div><div class="st3"></div></div>
     <div class="right"><div class="ctl"></div><div class="folds"></div></div></div>`;
     const $ = (s) => this.shadowRoot.querySelector(s);
-    this._el = { hd: $(".hd"), two: $(".two"), load: $(".load"), name: $(".hd b"), sub: $(".hd .tx span"), tabs: $(".tabs"), pic: $(".pic"), svg: $(".pic>svg"), cam: $(".cam"), rooms: $(".r"), furn: $(".furn"), trail: $(".trail"), walls: $(".walls"), dot: $(".d"), text: $(".t"), stats: $(".st3"), ctl: $(".ctl"), folds: $(".folds") };
+    this._el = { bot: $(".hd .bot"), hd: $(".hd"), two: $(".two"), load: $(".load"), name: $(".hd b"), sub: $(".hd .tx span"), tabs: $(".tabs"), pic: $(".pic"), svg: $(".pic>svg"), cam: $(".cam"), rooms: $(".r"), furn: $(".furn"), trail: $(".trail"), walls: $(".walls"), dot: $(".d"), dock: $(".k"), text: $(".t"), stats: $(".st3"), ctl: $(".ctl"), folds: $(".folds") };
     this.shadowRoot.addEventListener("click", (e) => { const b = e.target.closest?.("[data-a]"); if (b && !b.disabled) this._tap(b.dataset.a); });
     this.shadowRoot.addEventListener("keydown", (e) => { const b = e.target.closest?.(".rm[data-a]"); if (b && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); this._tap(b.dataset.a); } });
   }
@@ -612,7 +659,7 @@ class RoborockPanel extends RbButtons(HTMLElement) {
     const E = this._el, p = R.phase, free = p === "docked" || p === "idle";
     const nm = this._cfg.name || R.name; rbLine(E.name, rbEsc(nm));
     rbLine(E.sub, R.statusHtml());
-    E.hd.classList.toggle("busy", p === "cleaning" || p === "starting"); E.hd.classList.toggle("bad", (!!R.fault && p !== "starting") || p === "offline");
+    const [art, look] = R.icon(); rbSet(E.bot, art); E.bot.className = `bot ${look}`;
     if (!free) this._sel = [];
     this._history(R); this._drawPlan(); this._map(R);
     rbSmooth(E.two, () => this._focusKeep(() => { this._drawStats(); this._drawControls(); this._drawFolds(); this._drawTabs(); }));
@@ -639,10 +686,25 @@ class RoborockPanel extends RbButtons(HTMLElement) {
     rbSet(E.text, P.rooms.filter((r) => this._on[r.id]).map((r) => { const c = cls(r.id), q = r.label || rbCentre(r.pts); return `<text class="${c}" x="${q[0]}" y="${q[1]}" font-size="${fs.toFixed(1)}">${rbEsc(rbCap(r.id))}${c === "done" ? " ✓" : ""}</text>`; }).join(""));
     // the robot: where its map shows it, else, while it is out, under the name of the room it says it is in
     const pr = here && P.rooms.find((r) => r.id === here), q = pr && (pr.label || rbCentre(pr.pts)), out = R.out && !["washing", "starting"].includes(R.phase), at = this._bot || (out && q ? [q[0], q[1] + fs * 1.5] : null);
-    if (!at || R.phase === "offline") { rbSet(E.dot, ""); return; }
-    if (!E.dot.firstChild) rbSet(E.dot, '<circle class="dot" r="1"/>');
-    const c = E.dot.firstChild; c.setAttribute("r", fs * 0.62); c.setAttribute("stroke-width", fs * 0.2); c.style.transform = `translate(${at[0]}px,${at[1]}px)`; c.classList.toggle("warn", out && R.phase !== "cleaning" && R.phase !== "returning"); c.classList.toggle("rest", !out);
+    const { bot, dock } = R.art, r = Math.max(17.5, fs * 0.8), parked = R.home && !!at; // true to scale unless that is too small to see
+    const put = (g, [x, y], html, cls, tilt = 0) => { const fresh = !g.firstChild; rbSet(g, `<g transform="rotate(${tilt}) scale(${r.toFixed(2)})">${html}</g>`); g.setAttribute("class", `dot ${cls}`); if (fresh) g.style.transition = "none"; g.style.transform = `translate(${x}px,${y}px)`; if (fresh) { g.getBoundingClientRect(); g.style.transition = ""; } }; // appears in place, then glides
+    // the empty dock, while the robot is away
+    const near = this._dock && at && Math.hypot(at[0] - this._dock[0], at[1] - this._dock[1]) < 2.2 * r; // the robot hides part of it on the map, so its place can't be told
+    const spot = !parked && this._dock && !near && this._stand(this._dock, r * RB_ART.back[dock]);
+    if (spot) put(E.dock, spot.at, RB_ART.plan(bot, dock, false), "off", spot.tilt); else { rbSet(E.dock, ""); E.dock.removeAttribute("class"); }
+    if (!at || R.phase === "offline") { rbSet(E.dot, ""); E.dot.removeAttribute("class"); return; }
+    const s = parked ? this._stand(at, r * RB_ART.back[dock]) : { at, tilt: 0 };
+    put(E.dot, s.at, parked ? `<circle class="halo${R.battery != null && R.battery < 100 ? " pulse" : ""}" cy="-.4" r="2.3"/>${RB_ART.plan(bot, dock, true)}` : RB_ART.plan(bot, null), parked ? "home" : out && !["cleaning", "returning"].includes(R.phase) ? "warn" : out ? "" : "rest", s.tilt);
     if (out) E.trail.style.opacity = 1;
+  }
+
+  // docks stand against a wall: turn the drawing to face away from the nearest one, with its back touching it
+  _stand([x, y], back) {
+    const G = rbGrid(this._plan), hit = [[0, -1, 0], [1, 0, 90], [0, 1, 180], [-1, 0, 270]].map(([dx, dy, tilt]) => {
+      let d = 0; for (; d < 160; d += G.c) { const X = Math.floor((x + dx * d - G.ox) / G.c), Y = Math.floor((y + dy * d - G.oy) / G.c), i = Y * G.w + X; if (X < 0 || Y < 0 || X >= G.w || Y >= G.h || G.wall[i] || !G.room[i]) break; }
+      return { dx, dy, tilt, d };
+    }).sort((a, b) => a.d - b.d)[0], shift = Math.abs(back - hit.d) < 40 ? back - hit.d : 0;
+    return { at: [x - hit.dx * shift, y - hit.dy * shift], tilt: hit.tilt };
   }
 
   // the path, lifted off the robot's own map picture and laid on the plan
@@ -672,9 +734,10 @@ class RoborockPanel extends RbButtons(HTMLElement) {
       if (!t || !this.isConnected) { rbSet(E.trail, ""); this._bot = null; return; }
       const col = getComputedStyle(this).getPropertyValue("--primary-color").trim() || "#22d3ee";
       cx.fillStyle = "#000"; cx.fillStyle = col; cx.fillRect(0, 0, 1, 1); const [r, g, b] = cx.getImageData(0, 0, 1, 1).data;
-      let n = 0, bx = 0, by = 0, any = false;
+      let n = 0, bx = 0, by = 0, any = false, m = 0, cx0 = 0, cy0 = 0;
       for (let i = 0; i < d.length; i += 4) {
         if (rbNear(d, i, 255, 255, 255, 2) && d[i + 3] > 200) { n++; bx += (i / 4) % w; by += Math.floor(i / 4 / w); }
+        else if (rbNear(d, i, 118, 223, 226, 2) && d[i + 3] > 200) { m++; cx0 += (i / 4) % w; cy0 += Math.floor(i / 4 / w); } // the dock
         const on = d[i + 3] > 200 && rbNear(d, i, 147, 194, 238, 2); any = any || on;
         d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = on ? 255 : 0;
       }
@@ -684,6 +747,7 @@ class RoborockPanel extends RbButtons(HTMLElement) {
       rbSet(E.trail, any ? rbTrail(this._href, w, h, t, "rbk") : "");
       if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
       if (n > 30) { bx /= n; by /= n; this._bot = rbPut(t, bx, by); } else this._bot = null;
+      this._dock = m > 30 ? rbPut(t, cx0 / m, cy0 / m) : null;
       this._drawPlan(); this._el.trail.style.opacity = R.out ? 0.9 : this._sel.length ? 0 : 0.35;
     } catch { this._mapAt = null; setTimeout(() => { if (this.isConnected) this._update(true); }, 30000); } finally {
       this._mapBusy = false;
@@ -762,7 +826,7 @@ class RoborockPanel extends RbButtons(HTMLElement) {
     rbSet(E.ctl, h);
   }
   _drawFolds() {
-    const R = this._R, due = R.due, f = this._fold, head = (k, t, r, w, ic) => `<button class="fold${f === k ? " open" : ""}" data-a="fold:${k}" aria-expanded="${f === k}">${rbMdi(ic)}${t}<span class="${w ? "warn" : ""}">${rbEsc(r)}</span>${rbMdi("chevron-down")}</button>`;
+    const R = this._R, due = R.due, f = this._fold, head = (k, t, r, w, ic) => `<button class="fold${f === k ? " open" : ""}" data-a="fold:${k}" aria-expanded="${f === k}">${ic.startsWith("<") ? `<span class="di">${ic}</span>` : rbMdi(ic)}${t}<span class="${w ? "warn" : ""}">${rbEsc(r)}</span>${rbMdi("chevron-down")}</button>`;
     let h = "";
     if (R.parts.length) {
       h += head("parts", "Parts", due.length ? `${due.length} due` : "All fine", due.length, "wrench-outline");
@@ -772,7 +836,7 @@ class RoborockPanel extends RbButtons(HTMLElement) {
     if (jobs.length) {
       const tanks = [["clean_box_empty", "clean_water_box", "Clean water", "Empty"], ["dirty_box_full", "dirty_water_box", "Dirty water", "Full"], ["clean_fluid_empty", "cleaning_fluid", "Cleaning fluid", "Empty"]].map(([k, alt, l, bad]) => ({ l, bad, s: R.s(`binary_sensor.${k}`, `binary_sensor.${alt}`) })).filter((x) => !rbBad(x.s));
       const low = tanks.filter((x) => x.s.state === "on"), err = R.s("sensor.dock_error"), e = !rbBad(err) && err.state !== "ok", act = jobs.find((j) => j.s.state === "on");
-      h += head("dock", "Dock", e ? R.fmt(err) : low.length ? `${low[0].l} ${low[0].bad.toLowerCase()}` : act ? act.on : "Ready", e || low.length, "home-outline");
+      h += head("dock", "Dock", e ? R.fmt(err) : low.length ? `${low[0].l} ${low[0].bad.toLowerCase()}` : act ? act.on : "Ready", e || low.length, RB_ART.dock(R.art.dock));
       if (f === "dock") h += `<div class="sec">${tanks.map((x) => `<div class="lab"><span>${x.l}</span><span class="${x.s.state === "on" ? "warn" : ""}">${x.s.state === "on" ? x.bad : "Fine"}</span></div>`).join("")}<div class="chips">${jobs.map((j) => rbBtn(`dockjob:${j.k}`, "w" + (j.s.state === "on" ? " on" : ""), rbMdi(j.ic) + (j.s.state === "on" ? `Stop ${j.on.toLowerCase()}` : j.l), "", rbBad(j.s) || R.out)).join("")}</div></div>`;
     }
     const dnd = R.s("switch.dnd_switch", "switch.do_not_disturb"), lock = R.s("switch.child_lock"), a = R.s("time.dnd_start_time", "time.do_not_disturb_begin"), b = R.s("time.dnd_end_time", "time.do_not_disturb_end"), hrs = a && b && !rbBad(a) && !rbBad(b) ? `${a.state.slice(0, 5)} to ${b.state.slice(0, 5)}` : "";
