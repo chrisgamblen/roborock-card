@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.6
+
+- The plan shows where the robot is parked when it is docked, as a grey dot.
+
 ## v0.1.5
 
 - Mop route (Fast, Standard, Deep, Deep+) and water level in the popup, while the mop is fitted and the job isn't vacuum only. Each shows only what your robot offers.

@@ -7,7 +7,7 @@
  * Everything is found from the vacuum's own device in Home Assistant, so a robot or dock
  * without a feature simply doesn't show it.
  */
-const RB_VERSION = "0.1.5";
+const RB_VERSION = "0.1.6";
 const RB_ARM = 5000;       // how long a quick clean waits for the second tap
 const RB_HOLD = 5000;      // how long an accepted button stays lit when nothing reports back
 const RB_DWELL = 45000;    // time in a room before it counts as cleaned, not just crossed
@@ -556,7 +556,7 @@ class RoborockPanel extends RbButtons(HTMLElement) {
       .rm{fill:transparent}.can .rm.has{cursor:pointer}.can .rm.has:hover{fill:color-mix(in srgb,var(--t) 6%,transparent)}
       .rm.sel,.can .rm.sel:hover{fill:color-mix(in srgb,var(--p) 20%,transparent)}.rm.done{fill:color-mix(in srgb,var(--g) 13%,transparent)}.rm:focus-visible{outline:none;stroke:var(--p);stroke-width:5}
       text{fill:var(--m);text-anchor:middle;dominant-baseline:middle;pointer-events:none;paint-order:stroke;stroke:var(--card-background-color,#0e182e);stroke-width:.25em;stroke-linejoin:round}text.sel{fill:var(--p)}text.done{fill:var(--g)}
-      .load{position:absolute;inset:0;display:grid;place-items:center;font-size:12px;color:var(--m)}.trail{pointer-events:none;transition:opacity .4s}.dot{fill:var(--p);stroke:var(--card-background-color,#0e182e);pointer-events:none;transition:transform .8s}.dot.warn{fill:var(--w)}
+      .load{position:absolute;inset:0;display:grid;place-items:center;font-size:12px;color:var(--m)}.trail{pointer-events:none;transition:opacity .4s}.dot{fill:var(--p);stroke:var(--card-background-color,#0e182e);pointer-events:none;transition:transform .8s}.dot.warn{fill:var(--w)}.dot.rest{fill:var(--m)}
       .st3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.st3 div{border:1px solid var(--l);border-radius:12px;padding:8px 10px;font-size:12px;color:var(--m);font-variant-numeric:tabular-nums}.st3 b{display:block;font-size:17px;line-height:24px;font-weight:500;color:var(--t);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       .lab{font-size:12px;color:var(--m);display:flex;justify-content:space-between;gap:12px}.lab span:first-child{display:flex;align-items:center;gap:8px}.lab span:last-child{text-align:right}.lab .warn{color:var(--w)}
       .eq{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(min-content,1fr);gap:8px}.eq.wrap{grid-auto-flow:row;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 8px}.eq .btn{width:100%;min-width:0;padding:0 4px}.chips{display:flex;flex-wrap:wrap;gap:10px 8px}.go{flex:1;min-width:0}.btn.go:not(.no){color:var(--g);border-color:color-mix(in srgb,var(--g) 55%,transparent);background:color-mix(in srgb,var(--g) 12%,transparent)}.btn.go.lit{background:color-mix(in srgb,var(--g) 24%,transparent)}.go span{overflow:hidden;text-overflow:ellipsis}
@@ -637,12 +637,12 @@ class RoborockPanel extends RbButtons(HTMLElement) {
     E.svg.classList.toggle("can", free);
     this._focusKeep(() => rbSet(E.rooms, P.rooms.map((r) => { const has = !!this._on[r.id], c = cls(r.id); return `<polygon class="rm ${has ? "has" : ""} ${c}" points="${r.pts.map((q) => q.join()).join(" ")}"${has && free ? ` data-a="plan:${rbEsc(r.id)}" tabindex="0" role="button" aria-pressed="${c === "sel"}" aria-label="${rbEsc(rbCap(r.id))}"` : ""}/>`; }).join("")));
     rbSet(E.text, P.rooms.filter((r) => this._on[r.id]).map((r) => { const c = cls(r.id), q = r.label || rbCentre(r.pts); return `<text class="${c}" x="${q[0]}" y="${q[1]}" font-size="${fs.toFixed(1)}">${rbEsc(rbCap(r.id))}${c === "done" ? " ✓" : ""}</text>`; }).join(""));
-    // the robot: where its map shows it, else under the name of the room it says it is in
-    const pr = here && P.rooms.find((r) => r.id === here), q = pr && (pr.label || rbCentre(pr.pts)), at = R.out && !["washing", "starting"].includes(R.phase) ? this._bot || (q && [q[0], q[1] + fs * 1.5]) : null;
-    if (!at) { rbSet(E.dot, ""); return; }
+    // the robot: where its map shows it, else, while it is out, under the name of the room it says it is in
+    const pr = here && P.rooms.find((r) => r.id === here), q = pr && (pr.label || rbCentre(pr.pts)), out = R.out && !["washing", "starting"].includes(R.phase), at = this._bot || (out && q ? [q[0], q[1] + fs * 1.5] : null);
+    if (!at || R.phase === "offline") { rbSet(E.dot, ""); return; }
     if (!E.dot.firstChild) rbSet(E.dot, '<circle class="dot" r="1"/>');
-    const c = E.dot.firstChild; c.setAttribute("r", fs * 0.62); c.setAttribute("stroke-width", fs * 0.2); c.style.transform = `translate(${at[0]}px,${at[1]}px)`; c.classList.toggle("warn", R.phase !== "cleaning" && R.phase !== "returning");
-    E.trail.style.opacity = 1;
+    const c = E.dot.firstChild; c.setAttribute("r", fs * 0.62); c.setAttribute("stroke-width", fs * 0.2); c.style.transform = `translate(${at[0]}px,${at[1]}px)`; c.classList.toggle("warn", out && R.phase !== "cleaning" && R.phase !== "returning"); c.classList.toggle("rest", !out);
+    if (out) E.trail.style.opacity = 1;
   }
 
   // the path, lifted off the robot's own map picture and laid on the plan
