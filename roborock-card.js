@@ -7,11 +7,12 @@
  * Everything is found from the vacuum's own device in Home Assistant, so a robot or dock
  * without a feature simply doesn't show it.
  */
-const RB_VERSION = "0.1.0";
-const RB_ARM = 2500;       // how long a quick clean can still be cancelled
+const RB_VERSION = "0.1.1";
+const RB_ARM = 5000;       // how long a quick clean waits for the second tap
 const RB_HOLD = 5000;      // how long an accepted button stays lit when nothing reports back
 const RB_DWELL = 45000;    // time in a room before it counts as cleaned, not just crossed
-const RB_PLANS = new Map(), RB_MAPS = new Map(), RB_FIT = new Map();
+const RB_WAIT = 60000;     // how long to believe a command the robot has accepted but Home Assistant has not seen yet
+const RB_PLANS = new Map(), RB_MAPS = new Map(), RB_FIT = new Map(), RB_SENT = new Map();
 
 const RB_L = 'fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"';
 const rbSvg = (d, b = 24) => `<svg viewBox="0 0 ${b} ${b}" aria-hidden="true">${d}</svg>`;
@@ -19,10 +20,14 @@ const RB_IC = {
   play: rbSvg('<path d="M3.5 2l8 5-8 5z" fill="currentColor"/>', 14),
   pause: rbSvg('<path d="M3 2h3v10H3zM8 2h3v10H8z" fill="currentColor"/>', 14),
   home: rbSvg(`<path d="M4 11l8-7 8 7M6.5 9.5V20h11V9.5" ${RB_L}/>`),
+  check: rbSvg(`<path d="M5 12.5l4.5 4.5L19 7.5" ${RB_L}/>`),
   find: rbSvg(`<g ${RB_L}><path d="M4 10v4h4l5 4V6L8 10z"/><path d="M16.5 9a4 4 0 0 1 0 6M19 6.5a8 8 0 0 1 0 11"/></g>`),
   close: rbSvg(`<path d="M6 6l12 12M18 6L6 18" ${RB_L}/>`),
   bot: '<svg class="bot" viewBox="0 0 34 34" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="17" cy="17" r="14"/><circle cx="17" cy="14" r="5"/><path d="M5.5 25h23" opacity=".5"/></g><circle cx="17" cy="14" r="1.8" fill="currentColor"/></svg>',
 };
+const rbMdi = (n) => `<ha-icon icon="mdi:${n}"></ha-icon>`;
+const RB_ROOM_ICONS = [[/kitchen/, "countertop-outline"], [/living|lounge|sitting|snug/, "sofa-outline"], [/play|nursery/, "toy-brick-outline"], [/dining/, "silverware-fork-knife"], [/ensuite|en suite|bath|shower/, "shower"], [/loo\b|toilet|\bwc\b|cloak/, "toilet"], [/porch|entrance|entry/, "door"], [/landing|stair/, "stairs"], [/hall|corridor/, "coat-rack"], [/utility|laundry/, "washing-machine"], [/office|study/, "desk"], [/gym/, "dumbbell"], [/garage/, "garage"], [/bed|master|guest|room/, "bed-outline"]];
+const rbRoomIcon = (name) => rbMdi((RB_ROOM_ICONS.find(([re]) => re.test(name.toLowerCase())) || [0, "floor-plan"])[1]);
 const rbEsc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const rbCap = (s) => (s ? s[0].toUpperCase() + s.slice(1).replace(/_/g, " ") : "");
 const rbJoin = (a) => (a.length > 2 ? `${a.length} rooms` : a.join(" and "));
@@ -30,7 +35,7 @@ const rbBad = (s) => !s || s.state === "unavailable" || s.state === "unknown";
 const rbSet = (el, html) => { if (el._h !== html) { el._h = html; el.innerHTML = html; return true; } return false; };
 const rbNorm = (s) => String(s).toLowerCase().replace(/['’]s\b/g, "").replace(/[^a-z0-9]+/g, " ").trim();
 // other names people give a room, for matching the robot's rooms to the plan's
-const RB_ALIAS = { loo: ["toilet", "wc", "cloakroom"], living: ["lounge", "sitting"], hall: ["hallway", "corridor"], master: ["main bedroom"], utility: ["laundry"], playroom: ["play room"], ensuite: ["en suite"] };
+const RB_ALIAS = { loo: ["toilet", "wc", "cloakroom"], living: ["lounge", "sitting"], hall: ["hallway", "corridor"], master: ["main bedroom"], utility: ["laundry"], playroom: ["play room"], ensuite: ["en suite"], porch: ["entrance", "entry", "vestibule"], landing: ["hall", "hallway"], guest: ["spare"] };
 
 /* ---------- what Home Assistant knows about the robot ---------- */
 
@@ -67,13 +72,21 @@ class RbRobot {
   get offline() { return rbBad(this.st); }
   get running() { return this.s("binary_sensor.in_cleaning", "binary_sensor.cleaning")?.state === "on"; }
   // cleaning, paused, returning, error, washing (back at the dock in the middle of a job), docked, idle, offline
+  // plus "starting" between a command and Home Assistant noticing, which can take half a minute
   get phase() {
+    const p = this._phase(), q = RB_SENT.get(this.id); if (!q) return p;
+    const rest = p === "docked" || p === "idle", age = Date.now() - q.at;
+    if (q.what === "clean") { if (rest && age < RB_WAIT) return "starting"; }
+    else if ((rest && q.early && age < 20000) || (["cleaning", "paused", "error"].includes(p) && age < 20000)) return "returning";
+    RB_SENT.delete(this.id); return p;
+  }
+  _phase() {
     if (this.offline) return "offline";
     const s = this.st.state;
     if (s === "docked") return this.running ? "washing" : "docked";
     return ["cleaning", "paused", "returning", "error"].includes(s) ? s : "idle";
   }
-  get out() { return ["cleaning", "paused", "returning", "error", "washing"].includes(this.phase); }
+  get out() { return ["starting", "cleaning", "paused", "returning", "error", "washing"].includes(this.phase); }
   get battery() { return this.num("sensor.battery") ?? this.a.battery_level ?? null; }
   get room() { const s = this.s("sensor.current_room"); return rbBad(s) ? null : s.state; }
   get area() { return this.num("sensor.cleaning_area"); }
@@ -95,9 +108,10 @@ class RbRobot {
   status() {
     const p = this.phase, f = this.fault, n = [this.area != null ? `${Math.round(this.area)} m²` : "", this.time != null ? `${Math.round(this.time)} min` : ""].filter(Boolean);
     if (p === "offline") return [["Offline", true]];
-    if (f) return [[f, true], ...(this.out && this.room ? [[this.room]] : [])];
+    if (f && p !== "starting") return [[f, true], ...(this.out && this.room ? [[this.room]] : [])];
     if (p === "cleaning") return [...(this.room ? [[this.room]] : [["Cleaning"]]), ...n.map((x) => [x])];
     if (p === "paused") return [["Paused", true], ...(this.room ? [[this.room]] : []), ...n.map((x) => [x])];
+    if (p === "starting") return [["Starting"]];
     if (p === "returning") return [["Going back to the dock"]];
     const s = this.s("sensor.status"), b = this.battery, busy = s && /empty|wash|mop|dry|updat/.test(s.state);
     const first = busy ? this.fmt(s) : this.s("binary_sensor.mop_drying_status", "binary_sensor.dock_mop_drying")?.state === "on" ? "Drying the mop" : p === "idle" ? "Stopped, off the dock" : b != null && b < 100 ? "Charging" : "Docked";
@@ -105,6 +119,19 @@ class RbRobot {
   }
   statusHtml() { return this.status().map(([t, w]) => (w ? `<em>${rbEsc(t)}</em>` : rbEsc(t))).join(" · "); }
   call(domain, service, data, target) { return this.hass.callService(domain, service, data, { entity_id: target || this.id }); }
+
+  // the buttons follow the command straight away, and Home Assistant is asked to look sooner than its usual 30 seconds
+  sent(what) {
+    const early = this.phase === "starting";
+    if (what === "clean" || what === "dock") RB_SENT.set(this.id, { what, at: Date.now(), early }); else if (what !== "find") RB_SENT.delete(this.id);
+    const tell = () => window.dispatchEvent(new CustomEvent("roborock-sent", { detail: this.id })); tell();
+    [2000, 5000, 10000, 20000].forEach((t) => setTimeout(() => this.look(), t)); [20100, RB_WAIT + 100].forEach((t) => setTimeout(tell, t));
+  }
+  look() { return Promise.resolve(this.hass.callService("homeassistant", "update_entity", { entity_id: this.id })).catch(() => {}); }
+  act(a) {
+    const [svc, what] = { pause: ["pause", "pause"], resume: ["start", "resume"], dock: ["return_to_base", "dock"], find: ["locate", "find"] }[a];
+    return this.call("vacuum", svc, {}).then(() => { if (what !== "find") this.sent(what); });
+  }
 
   /* the robot's rooms, on the map it is using now: [{ id, name }] */
   async rooms() {
@@ -127,13 +154,13 @@ class RbRobot {
   start(ids, twice, all) {
     const repeat = twice ? 2 : 1, at = Date.now();
     const go = !ids.length && !twice ? this.call("vacuum", "start", {}) : this.call("vacuum", "send_command", { command: "app_segment_clean", params: [{ segments: ids.length ? ids : all.map((r) => r.id), repeat }] });
-    return go.then(() => { try { localStorage.setItem(`rb-job-${this.id}`, JSON.stringify({ at, ids })); } catch {} });
+    return go.then(() => { try { localStorage.setItem(`rb-job-${this.id}`, JSON.stringify({ at, ids })); } catch {} this.sent("clean"); });
   }
   // rooms this browser asked for, if the clean under way is that one
   job() {
     const s = this.s("binary_sensor.in_cleaning", "binary_sensor.cleaning");
     if (!this.out || !s) return [];
-    try { const j = JSON.parse(localStorage.getItem(`rb-job-${this.id}`)); return j && Math.abs(new Date(s.last_changed) - j.at) < 180000 ? j.ids : []; } catch { return []; }
+    try { const j = JSON.parse(localStorage.getItem(`rb-job-${this.id}`)); return j && (this.phase === "starting" || Math.abs(new Date(s.last_changed) - j.at) < 180000) ? j.ids : []; } catch { return []; }
   }
 }
 
@@ -144,7 +171,7 @@ const RB_CSS = `
   button{font:inherit;color:inherit;margin:0;cursor:pointer;touch-action:manipulation}button:disabled{opacity:.4;cursor:default}
   button:focus-visible,.top:focus-visible{outline:2px solid var(--p);outline-offset:2px}
   .btn{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:8px;height:34px;min-width:34px;padding:0;flex:none;border-radius:10px;border:1px solid var(--l);background:color-mix(in srgb,var(--t) 5%,transparent);font-size:12px;white-space:nowrap;transition:background .4s,border-color .4s,color .4s}
-  .btn::after{content:"";position:absolute;inset:-6px -4px}.btn.w{padding:0 12px}.btn svg{width:15px;height:15px;flex:none}
+  .btn::after{content:"";position:absolute;inset:-6px -4px}.btn.w{padding:0 12px}.btn svg{width:15px;height:15px;flex:none}ha-icon{display:inline-flex;flex:none;width:15px;height:15px;--mdc-icon-size:15px}
   .btn.on,.btn.lit{color:var(--p);border-color:color-mix(in srgb,var(--p) 55%,transparent);background:color-mix(in srgb,var(--p) 12%,transparent);transition-duration:.08s}
   .btn.no{color:var(--e);border-color:color-mix(in srgb,var(--e) 55%,transparent);background:color-mix(in srgb,var(--e) 12%,transparent);transition-duration:.08s}
   .btn.q{border:0;background:none;color:var(--m)}.btn.q svg{width:18px;height:18px}
@@ -213,10 +240,11 @@ class RoborockCard extends RbButtons(HTMLElement) {
   connectedCallback() {
     this._onHide = () => { if (document.hidden && this._armed) { this._disarm(); this._buttons(); } };
     document.addEventListener("visibilitychange", this._onHide);
+    this._onSent = (e) => { if (e.detail === this._cfg?.entity) this._update(true); }; window.addEventListener("roborock-sent", this._onSent);
     this._ro = new ResizeObserver(() => { rbDrift(this._el.name, this._el.sub); this._fade(); }); this._ro.observe(this._el.top);
     this._update(true);
   }
-  disconnectedCallback() { document.removeEventListener("visibilitychange", this._onHide); this._ro?.disconnect(); this._disarm(); }
+  disconnectedCallback() { document.removeEventListener("visibilitychange", this._onHide); window.removeEventListener("roborock-sent", this._onSent); this._ro?.disconnect(); this._disarm(); }
 
   _build() {
     this.attachShadow({ mode: "open" }).innerHTML = `<style>${RB_CSS}
@@ -225,8 +253,8 @@ class RoborockCard extends RbButtons(HTMLElement) {
       .rooms{display:flex;gap:8px;width:0;min-width:100%;padding:0 10px 10px;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}.rooms::-webkit-scrollbar{display:none}
       .rooms.more{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 26px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 26px),transparent)}
       .edge{position:absolute;left:0;right:0;bottom:0;border-radius:0}
-      .arm,.arm.lit{min-width:78px;color:var(--w);border-color:color-mix(in srgb,var(--w) 55%,transparent);background:color-mix(in srgb,var(--w) 12%,transparent)}.arm .f{position:absolute;inset:0;overflow:hidden;border-radius:9px}.arm .f i{position:absolute;left:0;right:0;bottom:0;height:2px;background:var(--w);transform-origin:0 50%;animation:arm ${RB_ARM}ms linear both}
-      @keyframes arm{from{transform:scaleX(0)}}
+      .arm,.arm.lit{color:var(--w);border-color:color-mix(in srgb,var(--w) 55%,transparent);background:color-mix(in srgb,var(--w) 12%,transparent)}.arm .f{position:absolute;inset:0;overflow:hidden;border-radius:9px}.arm .f i{position:absolute;left:0;right:0;bottom:0;height:2px;background:var(--w);transform-origin:0 50%;animation:arm ${RB_ARM}ms linear both}
+      @keyframes arm{to{transform:scaleX(0)}}.ask{min-width:86px}
       roborock-panel{border-top:1px solid var(--l)}
     </style><ha-card><div class="in"><div class="top" tabindex="0" role="button" aria-label="Open robot controls">${RB_IC.bot}<div class="tx"><b></b><span></span></div><div class="row act"></div></div></div><div class="rooms" hidden></div><div class="bar edge" hidden><i></i></div></ha-card>`;
     const $ = (s) => this.shadowRoot.querySelector(s);
@@ -252,25 +280,25 @@ class RoborockCard extends RbButtons(HTMLElement) {
     if (this._armed && this._wasPhase !== p) this._disarm();
     this._wasPhase = p;
     const nm = this._cfg.name || R.name; rbLine(E.name, rbEsc(nm));
-    rbLine(E.sub, R.statusHtml());
-    E.card.classList.toggle("busy", p === "cleaning"); E.card.classList.toggle("bad", !!R.fault || p === "offline");
+    this._line();
+    E.card.classList.toggle("busy", p === "cleaning" || p === "starting"); E.card.classList.toggle("bad", (!!R.fault && p !== "starting") || p === "offline");
     this._buttons();
     const pc = R.progress; E.edge.hidden = pc == null; if (pc != null) E.fill.style.transform = `scaleX(${Math.min(100, pc) / 100})`;
     if (this._cfg.show_rooms && !R.offline) this._loadRooms();
   }
   _buttons() {
     const R = this._R, p = R.phase, E = this._el;
-    const wait = this._armed ? rbBtn("cancel", "w arm", 'Cancel<span class="f"><i></i></span>') : "", dock = wait && this._armed.key === "dock" ? wait : rbBtn("dock", "", RB_IC.home, "Back to dock");
+    const fill = '<span class="f"><i></i></span>', asked = this._armed?.key, dock = rbBtn("dock", "", RB_IC.home, "Back to dock");
     let h = "";
-    if (p === "docked" || p === "idle") h = wait && this._armed.key !== "dock" ? wait : rbBtn("clean", "w", RB_IC.play + "Clean") + (p === "idle" ? dock : "");
-    else if (p === "cleaning") h = rbBtn("pause", "on", RB_IC.pause, "Pause") + dock;
+    if (p === "docked" || p === "idle") h = rbBtn("clean", "w ask" + (asked === "clean" ? " arm" : ""), asked === "clean" ? `${RB_IC.check}Confirm${fill}` : `${RB_IC.play}Clean`) + (p === "idle" ? dock : "");
+    else if (p === "cleaning" || p === "starting") h = rbBtn("pause", "on", RB_IC.pause, "Pause") + dock;
     else if (p === "returning") h = rbBtn("pause", "", RB_IC.pause, "Stop here");
     else if (p !== "offline") h = (p === "error" ? rbBtn("find", "", RB_IC.find, "Find it") : "") + rbBtn("resume", "", RB_IC.play, "Carry on") + dock;
     this._focusKeep(() => rbSet(E.act, h));
     const list = (this._rooms || []).filter((r) => this._cfg.show_rooms === true || (this._cfg.show_rooms || []).some((n) => rbNorm(r.name).includes(rbNorm(n))));
     const show = !!(this._cfg.show_rooms && list.length && (p === "docked" || p === "idle"));
     if (E.rooms.hidden === show) rbSmooth(E.card, () => { E.rooms.hidden = !show; });
-    this._focusKeep(() => rbSet(E.rooms, list.map((r) => rbBtn(`room:${r.id}`, "w" + (this._armed?.key === `room:${r.id}` ? " on" : ""), rbEsc(r.name))).join("")));
+    this._focusKeep(() => rbSet(E.rooms, list.map((r) => rbBtn(`room:${r.id}`, "w" + (asked === `room:${r.id}` ? " arm" : ""), asked === `room:${r.id}` ? RB_IC.check + rbEsc(r.name) + fill : rbRoomIcon(r.name) + rbEsc(r.name))).join("")));
     this._fade();
   }
   async _loadRooms() {
@@ -278,23 +306,26 @@ class RoborockCard extends RbButtons(HTMLElement) {
     if (this._rooms?.length && this._roomsFor === sel) return;
     const r = await this._R.rooms(); this._roomsFor = sel; this._rooms = r; this._buttons();
   }
-  // As on the Yoto sleep timer: a choice counts when its line has filled, and a tap before that takes it back
+  // the line under the name says what a second tap will do
+  _line() {
+    const k = this._armed?.key, what = k === "clean" ? "the whole floor" : k && this._rooms?.find((r) => `room:${r.id}` === k)?.name;
+    rbLine(this._el.sub, what ? `<em>Tap again to clean ${rbEsc(what)}</em>` : this._R.statusHtml());
+  }
+  // Clean and the room buttons need a second tap before their line runs out. Without one, nothing is sent.
   _disarm() { clearTimeout(this._armT); this._armed = null; }
   _arm(key) {
-    this._disarm(); this._armed = { key };
-    this._armT = setTimeout(() => {
-      this._armed = null;
-      this._do(key, key === "dock" ? this._R.call("vacuum", "return_to_base", {}) : this._R.start(key === "clean" ? [] : [+key.slice(5)], false, []));
-      this._buttons();
-    }, RB_ARM);
-    // a fresh line each time, also when another room is tapped
-    this._el.act._h = null; this._buttons();
+    this._disarm(); this._armed = { key, at: Date.now() };
+    this._armT = setTimeout(() => { this._disarm(); this._line(); this._buttons(); }, RB_ARM);
+    this._line(); this._buttons();
   }
   _tap(a) {
     const R = this._R;
-    if (a === "cancel" || this._armed?.key === a) { this._disarm(); this._buttons(); }
-    else if (a === "clean" || a === "dock" || a.startsWith("room:")) this._arm(a);
-    else this._do(a, R.call("vacuum", { pause: "pause", resume: "start", find: "locate" }[a], {}), a === "pause" ? 1500 : RB_HOLD);
+    if (a === "clean" || a.startsWith("room:")) {
+      if (this._armed?.key !== a) return this._arm(a);
+      if (Date.now() - this._armed.at < 350) return; // a double tap by accident is not a yes
+      this._disarm(); this._line(); this._buttons();
+      this._do(a, R.start(a === "clean" ? [] : [+a.slice(5)], false, []));
+    } else this._do(a, R.act(a), a === "pause" ? 1500 : RB_HOLD);
   }
   _open() {
     const { type, show_rooms, popup, grid_options, layout_options, view_layout, visibility, ...cfg } = this._cfg, content = { ...cfg, type: "custom:roborock-panel" };
@@ -321,40 +352,86 @@ const rbNear = (d, i, r, g, b, t) => Math.abs(d[i] - r) <= t && Math.abs(d[i + 1
 const rbInside = (x, y, pts) => { let c = false; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const [a, b] = pts[i], [p, q] = pts[j]; if (b > y !== q > y && x < ((p - a) * (y - b)) / (q - b) + a) c = !c; } return c; };
 const rbCentre = (pts) => { let A = 0, X = 0, Y = 0; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const k = pts[j][0] * pts[i][1] - pts[i][0] * pts[j][1]; A += k; X += (pts[j][0] + pts[i][0]) * k; Y += (pts[j][1] + pts[i][1]) * k; } return [X / (3 * A), Y / (3 * A), Math.abs(A / 2)]; };
 
+// the plan as a grid: which room each spot is in, where the walls are, and how far the nearest wall face is
+const RB_GRID = new WeakMap();
+function rbGrid(plan) {
+  let G = RB_GRID.get(plan); if (G) return G;
+  const n = (plan.walls.match(/-?\d+(\.\d+)?/g) || []).map(Number), xs = n.filter((_, i) => i % 2 === 0), ys = n.filter((_, i) => i % 2);
+  const x0 = Math.min(...xs), y0 = Math.min(...ys), x1 = Math.max(...xs), y1 = Math.max(...ys), c = Math.max(x1 - x0, y1 - y0) / 320, w = Math.ceil((x1 - x0) / c) + 16, h = Math.ceil((y1 - y0) / c) + 16, ox = x0 - 8 * c, oy = y0 - 8 * c;
+  const cv = document.createElement("canvas"); cv.width = w; cv.height = h;
+  const cx = cv.getContext("2d", { willReadFrequently: true }); cx.setTransform(1 / c, 0, 0, 1 / c, -ox / c, -oy / c); cx.fill(new Path2D(plan.walls), "evenodd");
+  const px = cx.getImageData(0, 0, w, h).data, room = new Uint8Array(w * h), wall = new Uint8Array(w * h), far = new Float32Array(w * h).fill(99);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x; wall[i] = px[i * 4 + 3] > 110 ? 1 : 0;
+    room[i] = plan.rooms.findIndex((r) => rbInside(ox + (x + 0.5) * c, oy + (y + 0.5) * c, r.pts)) + 1;
+  }
+  // only faces that look into a room count: the robot never sees the outside of the house
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x; if (wall[i] && [i - 1, i + 1, i - w, i + w].some((j) => !wall[j] && room[j])) far[i] = 0; }
+  const D = Math.SQRT2;
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x; far[i] = Math.min(far[i], far[i - 1] + 1, far[i - w] + 1, far[i - w - 1] + D, far[i - w + 1] + D); }
+  for (let y = h - 2; y > 0; y--) for (let x = w - 2; x > 0; x--) { const i = y * w + x; far[i] = Math.min(far[i], far[i + 1] + 1, far[i + w] + 1, far[i + w + 1] + D, far[i + w - 1] + D); }
+  G = { c, w, h, ox, oy, room, wall, far }; RB_GRID.set(plan, G); return G;
+}
+
 /*
- * Finds scale, turn and shift from map pixels to plan units: first from the centres of the
- * rooms both have, then by nudging until the most coloured pixels fall inside their own room.
- * t = [a, b, x, y] means X = a·x − b·y + x0, Y = b·x + a·y + y0
+ * Finds how the robot's map lies on the plan. Three things have to agree: each coloured room lies
+ * in its own room, the walls the robot saw lie on wall faces, and its path never goes through a wall.
+ * Rooms alone can't settle it, because furniture makes the robot's rooms smaller than the real ones.
+ * t = [a, b, c, d, e, f], as in an SVG matrix, from map pixels to plan units.
  */
-function rbFit(px, w, h, groups, prev) {
-  const by = new Map(groups.map((g) => [g.key, { ...g, n: 0, x: 0, y: 0 }])), pts = [], step = Math.max(2, Math.round(Math.sqrt((w * h) / 60000)));
+function rbFit(px, w, h, groups, plan, prev) {
+  const G = rbGrid(plan), by = new Map(groups.map((g) => [g.key, { ids: g.ids.map((id) => plan.rooms.findIndex((r) => r.id === id) + 1), n: 0, x: 0, y: 0 }]));
+  const step = Math.max(1, Math.round(Math.sqrt((w * h) / 250000))), inR = [], onW = [], onP = [];
   for (let y = 0; y < h; y += step) for (let x = 0; x < w; x += step) {
     const i = (y * w + x) * 4; if (px[i + 3] < 200) continue;
-    const g = by.get((px[i] << 16) | (px[i + 1] << 8) | px[i + 2]); if (!g) continue;
-    g.n++; g.x += x; g.y += y; pts.push([x, y, g]);
+    if (rbNear(px, i, 147, 194, 238, 2)) { onP.push([x, y]); continue; }
+    if (rbNear(px, i, 93, 109, 126, 1) || rbNear(px, i, 100, 196, 254, 1)) { onW.push([x, y]); continue; }
+    const g = by.get((px[i] << 16) | (px[i + 1] << 8) | px[i + 2]); if (g) { g.n++; g.x += x; g.y += y; inR.push([x, y, g]); }
   }
   const used = [...by.values()].filter((g) => g.n > 8);
-  if (used.length < 2 || used.length * 2 < groups.length) return null;
-  const every = Math.max(1, Math.floor(pts.length / 1500)), smp = pts.filter((_, i) => i % every === 0);
-  const score = (t) => { let k = 0; for (const [x, y, g] of smp) { const X = t[0] * x - t[1] * y + t[2], Y = t[1] * x + t[0] * y + t[3]; if (g.polys.some((p) => rbInside(X, Y, p))) k++; } return k / smp.length; };
-  let W = 0, mx = 0, my = 0, Mx = 0, My = 0;
-  const pairs = used.map((g) => { let A = 0, X = 0, Y = 0; g.polys.forEach((p) => { const c = rbCentre(p); A += c[2]; X += c[0] * c[2]; Y += c[1] * c[2]; }); return { x: g.x / g.n, y: g.y / g.n, X: X / A, Y: Y / A, w: g.n }; });
+  if (used.length < 2 || used.length * 2 < by.size) return null;
+  const thin = (a, n) => { const k = Math.max(1, a.length / n), o = []; for (let i = 0; i < a.length; i += k) o.push(a[Math.floor(i)]); return o; };
+  const A = thin(inR, 1000), B = thin(onW, 1000), C = thin(onP, 700), at = (t, x, y) => { const X = Math.floor((t[0] * x + t[2] * y + t[4] - G.ox) / G.c), Y = Math.floor((t[1] * x + t[3] * y + t[5] - G.oy) / G.c); return X < 1 || Y < 1 || X >= G.w - 1 || Y >= G.h - 1 ? 0 : Y * G.w + X; };
+  const rooms = (t) => { let k = 0; for (const [x, y, g] of A) { const i = at(t, x, y); if (g.ids.includes(G.room[i])) k += G.wall[i] ? 0.5 : 1; } return k / A.length; };
+  const score = (t, s) => {
+    let k = 0, b = 0; for (const [x, y] of B) { const f = G.far[at(t, x, y)]; k += Math.exp((-f * f) / (2 * s * s)); }
+    for (const [x, y] of C) { const i = at(t, x, y); if (G.wall[i] || !G.room[i]) b++; }
+    return rooms(t) + (B.length ? k / B.length : 0) - (C.length ? (1.5 * b) / C.length : 0) - 0.8 * Math.abs(Math.log(Math.hypot(t[0], t[2]) / Math.hypot(t[1], t[3])));
+  };
+  // first guess from the middles of the rooms both have
+  let W = 0, mx = 0, my = 0, Mx = 0, My = 0, d = 0, a = 0, b = 0;
+  const pairs = used.map((g) => { let q = 0, X = 0, Y = 0; g.ids.forEach((id) => { const c = rbCentre(plan.rooms[id - 1].pts); q += c[2]; X += c[0] * c[2]; Y += c[1] * c[2]; }); return { x: g.x / g.n, y: g.y / g.n, X: X / q, Y: Y / q, w: g.n }; });
   for (const p of pairs) { W += p.w; mx += p.w * p.x; my += p.w * p.y; Mx += p.w * p.X; My += p.w * p.Y; }
   mx /= W; my /= W; Mx /= W; My /= W;
-  let d = 0, a = 0, b = 0;
   for (const p of pairs) { const x = p.x - mx, y = p.y - my, X = p.X - Mx, Y = p.Y - My; d += p.w * (x * x + y * y); a += p.w * (x * X + y * Y); b += p.w * (x * Y - y * X); }
   a /= d; b /= d;
-  let t = [a, b, Mx - a * mx + b * my, My - b * mx - a * my], best = score(t);
-  if (prev) { const s = score(prev); if (s >= best) { t = prev; best = s; } }
-  // turn and scale about the middle of the rooms, so each nudge does one thing
-  const nudge = (t, dx, dy, r, s) => { const c = Math.cos(r) * s, q = Math.sin(r) * s, A = t[0] * c - t[1] * q, B = t[1] * c + t[0] * q, X = t[0] * mx - t[1] * my + t[2], Y = t[1] * mx + t[0] * my + t[3]; return [A, B, X + dx - (A * mx - B * my), Y + dy - (B * mx + A * my)]; };
-  for (let m = 24, r = 0.06; m > 1; m *= 0.6, r *= 0.6) for (let go = true, n = 0; go && n < 12; n++) {
-    go = false;
-    for (const q of [[m, 0, 0, 1], [-m, 0, 0, 1], [0, m, 0, 1], [0, -m, 0, 1], [0, 0, r, 1], [0, 0, -r, 1], [0, 0, 0, 1 + r], [0, 0, 0, 1 / (1 + r)]]) { const u = nudge(t, ...q), s = score(u); if (s > best) { best = s; t = u; go = true; } }
-  }
-  // a different floor can be squeezed to fit, but then its rooms come out the wrong size
-  const size = (used.reduce((k, g) => k + g.n, 0) * step * step * (t[0] * t[0] + t[1] * t[1])) / used.reduce((k, g) => k + g.polys.reduce((q, p) => q + rbCentre(p)[2], 0), 0);
-  return size > 0.35 && size < 1.3 ? { t, score: best, size } : null;
+  // every nudge works about the middle of the rooms: sideways, up, turn, and stretch along or across
+  const nudge = (t, dx, dy, r, sx, sy) => { const c = Math.cos(r), s = Math.sin(r), X = t[0] * mx + t[2] * my + t[4], Y = t[1] * mx + t[3] * my + t[5], m = [c * sx, s * sx, -s * sy, c * sy], u = [t[0] * m[0] + t[1] * m[2], t[0] * m[1] + t[1] * m[3], t[2] * m[0] + t[3] * m[2], t[2] * m[1] + t[3] * m[3]]; return [...u, X + dx - u[0] * mx - u[2] * my, Y + dy - u[1] * mx - u[3] * my]; };
+  const climb = (t, m, end, s0, free) => {
+    let best = -9; const size = Math.hypot(t[0], t[1]);
+    for (let r = m / 400; m > end; m *= 0.6, r *= 0.6) {
+      const s = Math.max(s0, m / G.c / 2); best = score(t, s);
+      for (let go = true, n = 0; go && n < 10; n++) {
+        go = false;
+        for (const q of [[m, 0, 0, 1, 1], [-m, 0, 0, 1, 1], [0, m, 0, 1, 1], [0, -m, 0, 1, 1], [0, 0, r, 1, 1], [0, 0, -r, 1, 1], [0, 0, 0, 1 + r, 1 + r], [0, 0, 0, 1 / (1 + r), 1 / (1 + r)], ...(free ? [[0, 0, 0, 1 + r, 1], [0, 0, 0, 1 / (1 + r), 1], [0, 0, 0, 1, 1 + r], [0, 0, 0, 1, 1 / (1 + r)]] : [])]) {
+          const u = nudge(t, ...q); if (free) { const k = Math.hypot(u[0], u[2]) / Math.hypot(u[1], u[3]); if (k > 1.05 || k < 0.95) continue; }
+          const v = score(u, s); if (v > best) { best = v; t = u; go = true; }
+        }
+      }
+    }
+    return { t, v: score(t, s0) };
+  };
+  const t0 = [a, b, -b, a, Mx - a * mx + b * my, My - b * mx - a * my], from = [];
+  for (const s of [0.88, 0.96, 1.04, 1.12, 1.22]) for (const r of [-0.09, 0, 0.09]) from.push(nudge(t0, 0, 0, r, s, s));
+  const last = prev && score(prev.t, 1.5);
+  // the same map a little later: keep the line-up, so the path doesn't twitch and nothing is worked out twice
+  if (prev && last > prev.v - 0.08) return { ...prev, w, h, score: rooms(prev.t), at: (x, y) => G.room[at(prev.t, x, y)] };
+  const near = from.map((t) => climb(t, 30, 9, 2)).sort((p, q) => q.v - p.v).slice(0, 5).map((x) => climb(x.t, 14, 1, 1.5, true)).sort((p, q) => q.v - p.v)[0];
+  // a different floor can be squeezed to fit, but its rooms come out the wrong size or its walls don't meet the plan's
+  const size = (used.reduce((k, g) => k + g.n, 0) * step * step * Math.abs(near.t[0] * near.t[3] - near.t[1] * near.t[2])) / used.reduce((k, g) => k + g.ids.reduce((q, id) => q + rbCentre(plan.rooms[id - 1].pts)[2], 0), 0);
+  if (globalThis.RBDBG) console.log("fit", near.v.toFixed(2), rooms(near.t).toFixed(2), size.toFixed(2));
+  if (rooms(near.t) < 0.75 || near.v < 0.8 || size < 0.3 || size > 1.3) return null;
+  return { t: near.t, w, h, score: rooms(near.t), v: near.v, at: (x, y) => G.room[at(near.t, x, y)] };
 }
 
 /* ---------- the popup ---------- */
@@ -370,8 +447,11 @@ class RoborockPanel extends RbButtons(HTMLElement) {
   }
   getCardSize() { return 8; }
   set hass(h) { const first = !this._hass; this._hass = h; if (this._camCard) this._camCard.hass = h; if (first) this._load(); this._update(); }
-  connectedCallback() { this._load(); this._update(true); }
-  disconnectedCallback() { if (this._href) { URL.revokeObjectURL(this._href); this._href = null; this._mapAt = null; } }
+  connectedCallback() {
+    this._onSent = (e) => { if (e.detail === this._cfg?.entity) this._update(true); }; window.addEventListener("roborock-sent", this._onSent);
+    this._load(); this._update(true);
+  }
+  disconnectedCallback() { window.removeEventListener("roborock-sent", this._onSent); if (this._href) { URL.revokeObjectURL(this._href); this._href = null; this._mapAt = null; } }
 
   _build() {
     this.attachShadow({ mode: "open" }).innerHTML = `<style>${RB_CSS}
@@ -387,13 +467,13 @@ class RoborockPanel extends RbButtons(HTMLElement) {
       text{fill:var(--m);text-anchor:middle;dominant-baseline:middle;pointer-events:none;paint-order:stroke;stroke:var(--card-background-color,#0e182e);stroke-width:.25em;stroke-linejoin:round}text.sel{fill:var(--p)}text.done{fill:var(--g)}
       .load{position:absolute;inset:0;display:grid;place-items:center;font-size:12px;color:var(--m)}.trail{pointer-events:none;transition:opacity .4s}.dot{fill:var(--p);stroke:var(--card-background-color,#0e182e);pointer-events:none;transition:transform .8s}.dot.warn{fill:var(--w)}
       .st3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.st3 div{border:1px solid var(--l);border-radius:12px;padding:8px 10px;font-size:12px;color:var(--m);font-variant-numeric:tabular-nums}.st3 b{display:block;font-size:17px;line-height:24px;font-weight:500;color:var(--t);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-      .lab{font-size:12px;color:var(--m);display:flex;justify-content:space-between;gap:12px}.lab span:last-child{text-align:right}.lab .warn{color:var(--w)}
+      .lab{font-size:12px;color:var(--m);display:flex;justify-content:space-between;gap:12px}.lab span:first-child{display:flex;align-items:center;gap:8px}.lab span:last-child{text-align:right}.lab .warn{color:var(--w)}
       .eq{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:8px}.eq .btn{width:100%;min-width:0}.chips{display:flex;flex-wrap:wrap;gap:10px 8px}.go{flex:1;min-width:0}.go span{overflow:hidden;text-overflow:ellipsis}
-      .fold{display:flex;align-items:center;gap:12px;width:100%;min-height:44px;padding:0 14px;border:0;border-top:1px solid var(--l);background:none;text-align:left}.fold span{margin-left:auto;font-size:12px;color:var(--m)}.fold span.warn{color:var(--w)}.fold+.sec{border-top:0;padding-top:4px}
+      .fold{display:flex;align-items:center;gap:12px;width:100%;min-height:44px;padding:0 14px;border:0;border-top:1px solid var(--l);background:none;text-align:left}.fold ha-icon{width:18px;height:18px;--mdc-icon-size:18px;color:var(--m)}.fold ha-icon:last-child{margin-left:-4px;transition:transform .2s}.fold.open ha-icon:last-child{transform:rotate(180deg)}.fold span{margin-left:auto;font-size:12px;color:var(--m)}.fold span.warn{color:var(--w)}.fold+.sec{border-top:0;padding-top:4px}
       .part{display:grid;grid-template-columns:92px 1fr 62px;gap:10px;align-items:center;font-size:12px;color:var(--m)}.part span:last-child{text-align:right}.part i{background:var(--g)}.part.low i{background:var(--w)}.part.low span:last-child{color:var(--w)}
-      .set{display:flex;align-items:center;justify-content:space-between;gap:12px}.set small{display:block;font-size:12px;line-height:18px;color:var(--m)}
+      .set{display:flex;align-items:center;gap:12px}.set>div{flex:1}.set ha-icon{width:18px;height:18px;--mdc-icon-size:18px;color:var(--m)}.set small{display:block;font-size:12px;line-height:18px;color:var(--m)}
       @container(max-width:599px){.hd,.left,.sec,.fold{padding-left:6px;padding-right:6px}}
-      @media(prefers-reduced-motion:reduce){.dot,.trail,.bar i{transition:none}}
+      @media(prefers-reduced-motion:reduce){.dot,.trail,.bar i,.fold ha-icon:last-child{transition:none}}
     </style><div class="hd">${RB_IC.bot}<div class="tx"><b></b><span></span></div>${rbBtn("close", "q", RB_IC.close, "Close")}</div>
     <div class="two"><div class="left"><div class="row tabs" hidden></div><div class="pic"><svg preserveAspectRatio="xMidYMid meet" role="group" aria-label="Floorplan"><g class="r"></g><g class="trail"></g><path class="walls" fill-rule="evenodd"/><g class="d"></g><g class="t"></g></svg><div class="load" hidden>Loading…</div></div><div class="pic cam" hidden></div><div class="st3"></div></div>
     <div class="right"><div class="ctl"></div><div class="folds"></div></div></div>`;
@@ -412,7 +492,7 @@ class RoborockPanel extends RbButtons(HTMLElement) {
     const [plan, rooms] = await Promise.all([url ? RB_PLANS.get(url) : null, R.rooms()]);
     clearTimeout(slow); if (run !== this._run) return;
     this._el.load.hidden = true; this._all = rooms; this._plan = plan; this._loaded = true;
-    this._match(); this._mapAt = null; this._sig = null; this._update(true);
+    this._match(); this._mapAt = null; if (!this._looked) { this._looked = true; R.look(); } this._sig = null; this._update(true);
   }
   // which of the robot's rooms each room on the plan stands for
   _match() {
@@ -423,7 +503,7 @@ class RoborockPanel extends RbButtons(HTMLElement) {
     this._extra = [];
     for (const r of this._all) {
       const n = rbNorm(r.name), words = ` ${n} `;
-      const id = ids.find((i) => want(i).includes(n)) || ids.find((i) => !(i in ov) && [i, ...(RB_ALIAS[i] || [])].some((k) => words.includes(` ${rbNorm(k)} `))) || ids.find((i) => !(i in ov) && n.startsWith(rbNorm(i)));
+      const id = ids.find((i) => want(i).includes(n)) || ids.find((i) => !(i in ov) && words.includes(` ${rbNorm(i)} `)) || ids.find((i) => !(i in ov) && (RB_ALIAS[i] || []).some((k) => words.includes(` ${rbNorm(k)} `))) || ids.find((i) => !(i in ov) && n.startsWith(rbNorm(i)));
       if (id) (this._on[id] = this._on[id] || []).push(r); else this._extra.push(r);
     }
   }
@@ -441,7 +521,7 @@ class RoborockPanel extends RbButtons(HTMLElement) {
     const E = this._el, p = R.phase, free = p === "docked" || p === "idle";
     const nm = this._cfg.name || R.name; rbLine(E.name, rbEsc(nm));
     rbLine(E.sub, R.statusHtml());
-    E.hd.classList.toggle("busy", p === "cleaning"); E.hd.classList.toggle("bad", !!R.fault || p === "offline");
+    E.hd.classList.toggle("busy", p === "cleaning" || p === "starting"); E.hd.classList.toggle("bad", (!!R.fault && p !== "starting") || p === "offline");
     if (!free) this._sel = [];
     this._history(R); this._drawPlan(); this._map(R);
     rbSmooth(E.two, () => this._focusKeep(() => { this._drawStats(); this._drawControls(); this._drawFolds(); this._drawTabs(); }));
@@ -457,7 +537,7 @@ class RoborockPanel extends RbButtons(HTMLElement) {
       const x0 = Math.min(...xs), y0 = Math.min(...ys); this._vb = [x0 - 6, y0 - 6, Math.max(...xs) - x0 + 12, Math.max(...ys) - y0 + 12];
       E.svg.setAttribute("viewBox", this._vb.join(" ")); E.walls.setAttribute("d", P.walls);
     }
-    const free = ["docked", "idle"].includes(R.phase), job = R.job(), here = R.out && R.phase !== "washing" ? this._planRoom(R.room) : null;
+    const free = ["docked", "idle"].includes(R.phase), job = R.job(), here = R.out && !["washing", "starting"].includes(R.phase) ? this._planRoom(R.room) : null;
     const box = E.pic.getBoundingClientRect(), fs = 12 * Math.max(this._vb[2] / ((box.width || 340) - 12), this._vb[3] / ((box.height || 300) - 12));
     this._fs = fs;
     const cls = (id) => { const s = (this._on[id] || []).map((r) => r.id); if (!s.length) return ""; if (free) return s.some((i) => this._sel.includes(i)) ? "sel" : ""; if (id !== here && s.some((i) => this._done.has(i))) return "done"; return id === here || s.some((i) => job.includes(i)) ? "sel" : ""; };
@@ -465,7 +545,7 @@ class RoborockPanel extends RbButtons(HTMLElement) {
     this._focusKeep(() => rbSet(E.rooms, P.rooms.map((r) => { const has = !!this._on[r.id], c = cls(r.id); return `<polygon class="rm ${has ? "has" : ""} ${c}" points="${r.pts.map((q) => q.join()).join(" ")}"${has && free ? ` data-a="plan:${rbEsc(r.id)}" tabindex="0" role="button" aria-pressed="${c === "sel"}" aria-label="${rbEsc(rbCap(r.id))}"` : ""}/>`; }).join("")));
     rbSet(E.text, P.rooms.filter((r) => this._on[r.id]).map((r) => { const c = cls(r.id), q = r.label || rbCentre(r.pts); return `<text class="${c}" x="${q[0]}" y="${q[1]}" font-size="${fs.toFixed(1)}">${rbEsc(rbCap(r.id))}${c === "done" ? " ✓" : ""}</text>`; }).join(""));
     // the robot: where its map shows it, else under the name of the room it says it is in
-    const pr = here && P.rooms.find((r) => r.id === here), q = pr && (pr.label || rbCentre(pr.pts)), at = R.out && R.phase !== "washing" ? this._bot || (q && [q[0], q[1] + fs * 1.5]) : null;
+    const pr = here && P.rooms.find((r) => r.id === here), q = pr && (pr.label || rbCentre(pr.pts)), at = R.out && !["washing", "starting"].includes(R.phase) ? this._bot || (q && [q[0], q[1] + fs * 1.5]) : null;
     if (!at) { rbSet(E.dot, ""); return; }
     if (!E.dot.firstChild) rbSet(E.dot, '<circle class="dot" r="1"/>');
     const c = E.dot.firstChild; c.setAttribute("r", fs * 0.62); c.setAttribute("stroke-width", fs * 0.2); c.style.transform = `translate(${at[0]}px,${at[1]}px)`; c.classList.toggle("warn", R.phase !== "cleaning" && R.phase !== "returning");
@@ -485,13 +565,17 @@ class RoborockPanel extends RbButtons(HTMLElement) {
       const cx = cv.getContext("2d", { willReadFrequently: true }); cx.drawImage(bmp, 0, 0);
       const im = cx.getImageData(0, 0, w, h), d = im.data;
       const groups = new Map();
-      for (const [id, rs] of Object.entries(this._on)) for (const r of rs) { const k = rbRoomKey(r.id); if (!groups.has(k)) groups.set(k, { key: k, polys: [] }); groups.get(k).polys.push(this._plan.rooms.find((x) => x.id === id).pts); }
+      for (const [id, rs] of Object.entries(this._on)) for (const r of rs) { const k = rbRoomKey(r.id); if (!groups.has(k)) groups.set(k, { key: k, ids: [] }); groups.get(k).ids.push(id); }
       // a colour that an unmatched room also uses says nothing about where it is
       for (const r of this._extra) groups.delete(rbRoomKey(r.id));
       const al = this._cfg.align, fk = `${eid}|${this._cfg.plan}`;
-      let t = null;
-      if (al) { const s = al.scale ?? 1, r = ((al.rotate || 0) * Math.PI) / 180; t = [s * Math.cos(r), s * Math.sin(r), al.x || 0, al.y || 0]; }
-      else { const f = rbFit(d, w, h, [...groups.values()], RB_FIT.get(fk)); if (f && f.score >= 0.6) { t = f.t; RB_FIT.set(fk, t); } this._fitScore = f?.score ?? null; }
+      let t = null, f = null;
+      if (al) { const s = al.scale ?? 1, r = ((al.rotate || 0) * Math.PI) / 180, a = s * Math.cos(r), b = s * Math.sin(r); t = [a, b, -b, a, al.x || 0, al.y || 0]; }
+      else {
+        f = rbFit(d, w, h, [...groups.values()], this._plan, RB_FIT.get(fk));
+        this._fitScore = f?.score ?? null;
+        if (f) { t = f.t; RB_FIT.set(fk, f); this._byPlace(d, f, eid); }
+      }
       if (!t || !this.isConnected) { rbSet(E.trail, ""); this._bot = null; return; }
       const col = getComputedStyle(this).getPropertyValue("--primary-color").trim() || "#22d3ee";
       cx.fillStyle = "#000"; cx.fillStyle = col; cx.fillRect(0, 0, 1, 1); const [r, g, b] = cx.getImageData(0, 0, 1, 1).data;
@@ -504,14 +588,28 @@ class RoborockPanel extends RbButtons(HTMLElement) {
       cx.putImageData(im, 0, 0);
       const blob = await new Promise((ok) => cv.toBlob(ok)); if (!this.isConnected) return;
       const old = this._href; this._href = URL.createObjectURL(blob);
-      rbSet(E.trail, any ? `<image href="${this._href}" width="${w}" height="${h}" transform="matrix(${t[0]} ${t[1]} ${-t[1]} ${t[0]} ${t[2]} ${t[3]})"/>` : "");
+      rbSet(E.trail, any ? `<image href="${this._href}" width="${w}" height="${h}" transform="matrix(${t.join(" ")})"/>` : "");
       if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
-      if (n > 30) { bx /= n; by /= n; this._bot = [t[0] * bx - t[1] * by + t[2], t[1] * bx + t[0] * by + t[3]]; } else this._bot = null;
+      if (n > 30) { bx /= n; by /= n; this._bot = [t[0] * bx + t[2] * by + t[4], t[1] * bx + t[3] * by + t[5]]; } else this._bot = null;
       this._drawPlan(); this._el.trail.style.opacity = R.out ? 0.9 : this._sel.length ? 0 : 0.35;
     } catch { this._mapAt = null; setTimeout(() => { if (this.isConnected) this._update(true); }, 30000); } finally {
       this._mapBusy = false;
       const now = this._hass.states[eid]; if (this._mapAt && this.isConnected && `${eid}|${now?.state}` !== key) this._map(this._R);
     }
+  }
+
+  // a room whose name says nothing, such as an office drawn as the guest room, is known by where it lies
+  _byPlace(d, f, eid) {
+    if (!this._extra.length) return;
+    let hit = false;
+    for (const r of [...this._extra]) {
+      const k = rbRoomKey(r.id); if (this._all.some((x) => x !== r && rbRoomKey(x.id) === k)) continue;
+      const n = {}; let all = 0;
+      for (let y = 0; y < f.h; y += 4) for (let x = 0; x < f.w; x += 4) { const i = (y * f.w + x) * 4; if (d[i + 3] > 200 && ((d[i] << 16) | (d[i + 1] << 8) | d[i + 2]) === k) { const q = f.at(x, y); all++; n[q] = (n[q] || 0) + 1; } }
+      const [q, c] = Object.entries(n).sort((a, b) => b[1] - a[1])[0] || [0, 0], p = this._plan.rooms[q - 1];
+      if (all > 20 && c / all > 0.6 && p && !this._on[p.id] && !(p.id in (this._cfg.rooms || {}))) { this._on[p.id] = [r]; this._extra = this._extra.filter((x) => x !== r); hit = true; }
+    }
+    if (hit) this._update(true);
   }
 
   // rooms it has spent time in since this clean began
@@ -538,45 +636,46 @@ class RoborockPanel extends RbButtons(HTMLElement) {
   _suction() {
     const R = this._R, L = { quiet: "Quiet", balanced: "Balanced", turbo: "Turbo", max: "Max", max_plus: "Max+" }, l = (R.a.fan_speed_list || []).filter((x) => L[x]), now = R.a.fan_speed;
     if (!l.length) return "";
-    return `<div class="lab"><span>Suction</span><span>${now && !L[now] ? rbEsc({ smart_mode: "Smart, set in the app", custom: "Custom, set in the app" }[now] || rbCap(now)) : ""}</span></div><div class="eq">${l.map((x) => rbBtn(`fan:${x}`, x === now ? "on" : "", L[x])).join("")}</div>`;
+    return `<div class="lab"><span>${rbMdi("fan")}Suction</span><span>${now && !L[now] ? rbEsc({ smart_mode: "Smart, set in the app", custom: "Custom, set in the app" }[now] || rbCap(now)) : ""}</span></div><div class="eq">${l.map((x) => rbBtn(`fan:${x}`, x === now ? "on" : "", L[x])).join("")}</div>`;
   }
   _drawControls() {
     const R = this._R, p = R.phase, E = this._el; let h = "";
     if (p === "offline") h = `<div class="sec"><div class="lab"><span>Home Assistant can't reach the robot.</span></div></div>`;
     else if (p === "docked" || p === "idle") {
+      const mi = { vacuum: rbMdi("vacuum-outline"), vac_and_mop: rbMdi("vacuum-outline") + rbMdi("water-outline"), mop: rbMdi("water-outline") };
       const mode = R.s("select.cleaning_mode"), ML = { vacuum: "Vacuum", vac_and_mop: "Both", mop: "Mop" }, mo = (mode?.attributes.options || []).filter((o) => ML[o]);
-      const list = this._plan ? this._extra : this._all, what = this._sel.length ? this._names(this._sel) : "whole floor";
-      h = `<div class="sec"><div class="lab"><span>Rooms</span><span>${this._sel.length ? rbEsc(what) : this._all.length ? this._plan ? "Pick on the plan, or clean it all" : "None picked, so the whole floor" : this._loaded ? "The robot didn't list any rooms" : ""}</span></div>`;
-      if (list.length) h += `<div class="chips">${list.map((r) => rbBtn(`seg:${r.id}`, "w" + (this._sel.includes(r.id) ? " on" : ""), rbEsc(r.name))).join("")}</div>`;
-      if (R.mop && mo.includes("mop")) h += `<div class="eq">${mo.map((o) => rbBtn(`mode:${o}`, o === mode.state ? "on" : "", ML[o])).join("")}</div>`;
+      const list = this._all, what = this._sel.length ? this._names(this._sel) : "whole floor";
+      h = `<div class="sec"><div class="lab"><span>${rbMdi("floor-plan")}Rooms</span><span>${this._sel.length ? rbEsc(what) : this._all.length ? this._plan ? "Pick here or on the plan" : "None picked, so the whole floor" : this._loaded ? "The robot didn't list any rooms" : ""}</span></div>`;
+      if (list.length) h += `<div class="chips">${list.map((r) => rbBtn(`seg:${r.id}`, "w" + (this._sel.includes(r.id) ? " on" : ""), rbRoomIcon(r.name) + rbEsc(r.name))).join("")}</div>`;
+      if (R.mop && mo.includes("mop")) h += `<div class="eq">${mo.map((o) => rbBtn(`mode:${o}`, o === mode.state ? "on" : "", mi[o] + ML[o])).join("")}</div>`;
       if (!(R.mop && mode?.state === "mop")) h += this._suction();
-      if (this._all.length) h += `<div class="eq">${rbBtn("pass:1", this._twice ? "" : "on", "Once")}${rbBtn("pass:2", this._twice ? "on" : "", "Twice")}</div>`;
+      if (this._all.length) h += `<div class="eq">${rbBtn("pass:1", this._twice ? "" : "on", rbMdi("numeric-1-circle-outline") + "Once")}${rbBtn("pass:2", this._twice ? "on" : "", rbMdi("numeric-2-circle-outline") + "Twice")}</div>`;
       h += `<div class="row">${rbBtn("start", "w on go", `${RB_IC.play}<span>Clean ${rbEsc(what)}</span>`)}${p === "idle" ? rbBtn("dock", "", RB_IC.home, "Back to dock") : ""}${rbBtn("find", "", RB_IC.find, "Find it")}</div></div>`;
     } else {
       const job = this._names(R.job()), pc = R.progress;
-      h = `<div class="sec">${pc != null ? `<div class="bar"><i style="transform:scaleX(${Math.min(100, pc) / 100})"></i></div>` : ""}<div class="row">${p === "cleaning" ? rbBtn("pause", "w on", RB_IC.pause + "Pause") : p === "returning" ? rbBtn("pause", "w", RB_IC.pause + "Stop here") : rbBtn("resume", "w", RB_IC.play + "Carry on")}${p === "returning" ? "" : rbBtn("dock", "w", RB_IC.home + "Dock")}<span class="gap"></span>${rbBtn("find", "w", RB_IC.find + "Find it")}</div>${job ? `<div class="lab"><span>Cleaning</span><span>${rbEsc(job)}</span></div>` : ""}</div><div class="sec">${this._suction()}</div>`;
+      h = `<div class="sec">${pc != null ? `<div class="bar"><i style="transform:scaleX(${Math.min(100, pc) / 100})"></i></div>` : ""}<div class="row">${p === "cleaning" || p === "starting" ? rbBtn("pause", "w on", RB_IC.pause + "Pause") : p === "returning" ? rbBtn("pause", "w", RB_IC.pause + "Stop here") : rbBtn("resume", "w", RB_IC.play + "Carry on")}${p === "returning" ? "" : rbBtn("dock", "w", RB_IC.home + "Dock")}<span class="gap"></span>${rbBtn("find", "w", RB_IC.find + "Find it")}</div>${job ? `<div class="lab"><span>Cleaning</span><span>${rbEsc(job)}</span></div>` : ""}</div><div class="sec">${this._suction()}</div>`;
     }
     rbSet(E.ctl, h);
   }
   _drawFolds() {
-    const R = this._R, due = R.due, f = this._fold, head = (k, t, r, w) => `<button class="fold" data-a="fold:${k}" aria-expanded="${f === k}">${t}<span class="${w ? "warn" : ""}">${rbEsc(r)}</span></button>`;
+    const R = this._R, due = R.due, f = this._fold, head = (k, t, r, w, ic) => `<button class="fold${f === k ? " open" : ""}" data-a="fold:${k}" aria-expanded="${f === k}">${rbMdi(ic)}${t}<span class="${w ? "warn" : ""}">${rbEsc(r)}</span>${rbMdi("chevron-down")}</button>`;
     let h = "";
     if (R.parts.length) {
-      h += head("parts", "Parts", due.length ? `${due.length} due` : "All fine", due.length);
+      h += head("parts", "Parts", due.length ? `${due.length} due` : "All fine", due.length, "wrench-outline");
       if (f === "parts") h += `<div class="sec">${R.parts.map((p) => `<div class="part ${p.h < 1 ? "low" : ""}"><span>${p.n}</span><div class="bar"><i style="transform:scaleX(${p.h < 1 ? 1 : Math.min(1, p.h / p.full)})"></i></div><span>${p.h < 1 ? (p.wipe ? "Clean now" : "Replace") : `${Math.round(p.h)} h left`}</span></div>`).join("")}</div>`;
     }
-    const jobs = [["dust_emptying", "Empty bin", "Emptying"], ["mop_washing", "Wash mop", "Washing"], ["mop_drying", "Dry mop", "Drying"]].map(([k, l, on]) => ({ k, l, on, s: R.s(`switch.${k}`) })).filter((j) => j.s);
+    const jobs = [["dust_emptying", "Empty bin", "Emptying", "delete-empty-outline"], ["mop_washing", "Wash mop", "Washing", "water-sync"], ["mop_drying", "Dry mop", "Drying", "weather-windy"]].map(([k, l, on, ic]) => ({ k, l, on, ic, s: R.s(`switch.${k}`) })).filter((j) => j.s);
     if (jobs.length) {
       const tanks = [["clean_box_empty", "clean_water_box", "Clean water", "Empty"], ["dirty_box_full", "dirty_water_box", "Dirty water", "Full"], ["clean_fluid_empty", "cleaning_fluid", "Cleaning fluid", "Empty"]].map(([k, alt, l, bad]) => ({ l, bad, s: R.s(`binary_sensor.${k}`, `binary_sensor.${alt}`) })).filter((x) => !rbBad(x.s));
       const low = tanks.filter((x) => x.s.state === "on"), err = R.s("sensor.dock_error"), e = !rbBad(err) && err.state !== "ok", act = jobs.find((j) => j.s.state === "on");
-      h += head("dock", "Dock", e ? R.fmt(err) : low.length ? `${low[0].l} ${low[0].bad.toLowerCase()}` : act ? act.on : "Ready", e || low.length);
-      if (f === "dock") h += `<div class="sec">${tanks.map((x) => `<div class="lab"><span>${x.l}</span><span class="${x.s.state === "on" ? "warn" : ""}">${x.s.state === "on" ? x.bad : "Fine"}</span></div>`).join("")}<div class="chips">${jobs.map((j) => rbBtn(`dockjob:${j.k}`, "w" + (j.s.state === "on" ? " on" : ""), j.s.state === "on" ? `Stop ${j.on.toLowerCase()}` : j.l, "", rbBad(j.s) || R.out)).join("")}</div></div>`;
+      h += head("dock", "Dock", e ? R.fmt(err) : low.length ? `${low[0].l} ${low[0].bad.toLowerCase()}` : act ? act.on : "Ready", e || low.length, "home-outline");
+      if (f === "dock") h += `<div class="sec">${tanks.map((x) => `<div class="lab"><span>${x.l}</span><span class="${x.s.state === "on" ? "warn" : ""}">${x.s.state === "on" ? x.bad : "Fine"}</span></div>`).join("")}<div class="chips">${jobs.map((j) => rbBtn(`dockjob:${j.k}`, "w" + (j.s.state === "on" ? " on" : ""), rbMdi(j.ic) + (j.s.state === "on" ? `Stop ${j.on.toLowerCase()}` : j.l), "", rbBad(j.s) || R.out)).join("")}</div></div>`;
     }
     const dnd = R.s("switch.dnd_switch", "switch.do_not_disturb"), lock = R.s("switch.child_lock"), a = R.s("time.dnd_start_time", "time.do_not_disturb_begin"), b = R.s("time.dnd_end_time", "time.do_not_disturb_end"), hrs = a && b && !rbBad(a) && !rbBad(b) ? `${a.state.slice(0, 5)} to ${b.state.slice(0, 5)}` : "";
     if (dnd || lock) {
-      h += head("set", "Settings", dnd?.state === "on" && hrs ? `Quiet ${hrs}` : "");
-      const sw = (k, t, s, sub) => (s ? `<div class="set"><div>${t}${sub ? `<small>${rbEsc(sub)}</small>` : ""}</div>${rbBtn(k, "w" + (s.state === "on" ? " on" : ""), s.state === "on" ? "On" : "Off", t, rbBad(s))}</div>` : "");
-      if (f === "set") h += `<div class="sec">${sw("sw:dnd", "Do not disturb", dnd, hrs)}${sw("sw:lock", "Child lock", lock, "")}</div>`;
+      h += head("set", "Settings", dnd?.state === "on" && hrs ? `Quiet ${hrs}` : "", false, "cog-outline");
+      const sw = (k, ic, t, s, sub) => (s ? `<div class="set">${rbMdi(ic)}<div>${t}${sub ? `<small>${rbEsc(sub)}</small>` : ""}</div>${rbBtn(k, "w" + (s.state === "on" ? " on" : ""), s.state === "on" ? "On" : "Off", t, rbBad(s))}</div>` : "");
+      if (f === "set") h += `<div class="sec">${sw("sw:dnd", "weather-night", "Do not disturb", dnd, hrs)}${sw("sw:lock", "lock-outline", "Child lock", lock, "")}</div>`;
     }
     rbSet(this._el.folds, h);
   }
@@ -611,7 +710,7 @@ class RoborockPanel extends RbButtons(HTMLElement) {
     else if (a === "mode") return void this._do(key, R.call("select", "select_option", { option: v }, R.eid("select.cleaning_mode")));
     else if (a === "dockjob") return void this._do(key, R.call("switch", "toggle", {}, R.eid(`switch.${v}`)));
     else if (a === "sw") return void this._do(key, R.call("switch", "toggle", {}, v === "dnd" ? R.eid("switch.dnd_switch", "switch.do_not_disturb") : R.eid("switch.child_lock")), 1500);
-    else return void this._do(key, R.call("vacuum", { pause: "pause", resume: "start", dock: "return_to_base", find: "locate" }[a], {}), a === "pause" ? 1500 : RB_HOLD);
+    else return void this._do(key, R.act(a), a === "pause" ? 1500 : RB_HOLD);
     this._update(true);
   }
 }

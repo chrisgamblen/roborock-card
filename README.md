@@ -1,6 +1,6 @@
 # Roborock card
 
-Version 0.1.0. A slim card for one Roborock robot, and a popup with your floorplan and all its controls. It uses Home Assistant's built-in [Roborock integration](https://www.home-assistant.io/integrations/roborock/), and browser_mod for the popup. Without browser_mod, the controls open under the row instead.
+Version 0.1.1. A slim card for one Roborock robot, and a popup with your floorplan and all its controls. It uses Home Assistant's built-in [Roborock integration](https://www.home-assistant.io/integrations/roborock/), and browser_mod for the popup. Without browser_mod, the controls open under the row instead.
 
 ## Install with HACS
 
@@ -24,13 +24,13 @@ Without `plan`, the popup lists the rooms as buttons.
 ## The slim card
 
 - Tap the row to open the popup.
-- **Clean**, **Dock** and the room buttons fill a line for 2.5 seconds before anything is sent. Tap **Cancel** before it fills to stop it.
-- Pause, carry on and find act at once.
+- **Clean** and the room buttons ask first: tap once, then tap the same button again within 5 seconds to start. Without the second tap, nothing is sent.
+- Dock, pause, carry on and find act at once.
+- Pause and Dock appear as soon as a clean is sent, before Home Assistant has noticed that the robot is moving.
 
 ## The popup
 
-- Tap rooms on the plan, then **Clean**. With none picked, it cleans the whole floor.
-- Rooms the robot knows but the plan doesn't have appear as buttons.
+- Pick rooms with the buttons or on the plan, then tap **Clean**. With none picked, it cleans the whole floor.
 - While it cleans, the plan shows its path and position, and ticks rooms it has spent at least 45 seconds in. The picture comes from Roborock about every 30 seconds.
 - When docked, the last path stays on the plan, faded.
 - Parts, dock and settings show only what Home Assistant has for that robot.
@@ -71,4 +71,4 @@ A JSON file with the walls as one SVG path and each room as a list of corner poi
 
 ## If the path doesn't appear
 
-The card lines the path up by matching at least two rooms on Roborock's map to rooms on the plan. If it can't do that reliably, it leaves the path off and shows the robot's room instead. The integration's options must keep **Show rooms** on.
+The card lines the path up by comparing Roborock's map with the plan: the rooms both have, the walls the robot saw, and a path that can't go through walls. It needs at least two matching rooms. If it can't do that reliably, it leaves the path off and shows the robot's room instead. The integration's options must keep **Show rooms** on, and **Show walls** makes the match much closer.
