@@ -1,0 +1,74 @@
+# Roborock card
+
+Version 0.1.0. A slim card for one Roborock robot, and a popup with your floorplan and all its controls. It uses Home Assistant's built-in [Roborock integration](https://www.home-assistant.io/integrations/roborock/), and browser_mod for the popup. Without browser_mod, the controls open under the row instead.
+
+## Install with HACS
+
+1. In HACS, open **⋮ > Custom repositories**, add `https://github.com/chrisgamblen/roborock-card` and choose the type **Dashboard**.
+2. Download **Roborock Card** and refresh the browser.
+3. If your dashboard resources are kept in YAML, also add `/hacsfiles/roborock-card/roborock-card.js` as a `module` resource. Otherwise HACS adds it for you.
+
+To install by hand instead, copy `roborock-card.js` to `/config/www/roborock-card/` and add `/local/roborock-card/roborock-card.js` as a JavaScript module under **Settings > Dashboards > ⋮ > Resources**.
+
+## Add the card
+
+```yaml
+type: custom:roborock-card
+entity: vacuum.my_robot
+plan: /local/floorplan/ground.json   # optional
+show_rooms: true                     # optional
+```
+
+Without `plan`, the popup lists the rooms as buttons.
+
+## The slim card
+
+- Tap the row to open the popup.
+- **Clean**, **Dock** and the room buttons fill a line for 2.5 seconds before anything is sent. Tap **Cancel** before it fills to stop it.
+- Pause, carry on and find act at once.
+
+## The popup
+
+- Tap rooms on the plan, then **Clean**. With none picked, it cleans the whole floor.
+- Rooms the robot knows but the plan doesn't have appear as buttons.
+- While it cleans, the plan shows its path and position, and ticks rooms it has spent at least 45 seconds in. The picture comes from Roborock about every 30 seconds.
+- When docked, the last path stays on the plan, faded.
+- Parts, dock and settings show only what Home Assistant has for that robot.
+
+## Options
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `entity` | required | The vacuum entity |
+| `plan` | none | A floorplan file, see below |
+| `show_rooms` | `false` | `true` for a row of all rooms, or a list such as `[kitchen, hall]` |
+| `name` | from Home Assistant, without "Roborock" | Name on the card |
+| `camera` | none | A camera entity, which adds a Camera button to the popup |
+| `rooms` | matched by name | Only if a room isn't matched: plan room id, then the Roborock name, such as `loo: Downstairs WC` |
+| `path` | `true` | `false` hides the path |
+| `align` | automatic | Only if the path doesn't line up: `x`, `y`, `scale`, `rotate` |
+| `popup` | none | Extra browser_mod popup options |
+
+`show_rooms` uses the robot's own room names from the Roborock app.
+
+## The plan file
+
+A JSON file with the walls as one SVG path and each room as a list of corner points, all in the same units:
+
+```json
+{
+  "walls": "M0,0 L400,0 L400,10 L0,10 Z M0,0 L10,0 L10,300 L0,300 Z M200,0 L210,0 L210,220 L200,220 Z",
+  "rooms": [
+    { "id": "kitchen", "label": [100, 150], "pts": [[10, 10], [200, 10], [200, 290], [10, 290]] },
+    { "id": "living", "pts": [[210, 10], [390, 10], [390, 290], [210, 290]] }
+  ]
+}
+```
+
+- `walls` can only use the path commands `M`, `L` and `Z`, in capitals. The drawing's size is worked out from it.
+- `id` is matched to the robot's room names, so `living` matches "Living Room".
+- `label` is where the name goes, and defaults to the middle of the room.
+
+## If the path doesn't appear
+
+The card lines the path up by matching at least two rooms on Roborock's map to rooms on the plan. If it can't do that reliably, it leaves the path off and shows the robot's room instead. The integration's options must keep **Show rooms** on.
