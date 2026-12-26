@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.1.2
+
+- The popup's floorplan shows the units, furniture and stairs from your plan file, so the gaps in the path make sense.
+- The path also lines up against the fronts of units and furniture, which the robot sees as walls.
+
 ## v0.1.1
 
 - The path is lined up using the walls the robot saw, the rooms and the path itself, not only room positions.

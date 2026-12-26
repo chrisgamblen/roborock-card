@@ -1,6 +1,6 @@
 # Roborock card
 
-Version 0.1.1. A slim card for one Roborock robot, and a popup with your floorplan and all its controls. It uses Home Assistant's built-in [Roborock integration](https://www.home-assistant.io/integrations/roborock/), and browser_mod for the popup. Without browser_mod, the controls open under the row instead.
+Version 0.1.2. A slim card for one Roborock robot, and a popup with your floorplan and all its controls. It uses Home Assistant's built-in [Roborock integration](https://www.home-assistant.io/integrations/roborock/), and browser_mod for the popup. Without browser_mod, the controls open under the row instead.
 
 ## Install with HACS
 
@@ -67,8 +67,10 @@ A JSON file with the walls as one SVG path and each room as a list of corner poi
 
 - `walls` can only use the path commands `M`, `L` and `Z`, in capitals. The drawing's size is worked out from it.
 - `id` is matched to the robot's room names, so `living` matches "Living Room".
+- `furniture` is optional: units and furniture, drawn faintly so the gaps in the path make sense, and used to line the path up. Each is a rectangle, `{ "x": 20, "y": 20, "w": 60, "h": 180 }`, or a shape, `{ "pts": [[20, 20], …] }`, with optional `holes`.
+- `treads` is optional: stair treads as lines, `[x1, y1, x2, y2]`.
 - `label` is where the name goes, and defaults to the middle of the room.
 
 ## If the path doesn't appear
 
-The card lines the path up by comparing Roborock's map with the plan: the rooms both have, the walls the robot saw, and a path that can't go through walls. It needs at least two matching rooms. If it can't do that reliably, it leaves the path off and shows the robot's room instead. The integration's options must keep **Show rooms** on, and **Show walls** makes the match much closer.
+The card lines the path up by comparing Roborock's map with the plan: the rooms both have, the walls and furniture the robot saw, and a path that can't go through walls. It needs at least two matching rooms. If it can't do that reliably, it leaves the path off and shows the robot's room instead. The integration's options must keep **Show rooms** on, and **Show walls** makes the match much closer.

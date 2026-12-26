@@ -7,7 +7,7 @@
  * Everything is found from the vacuum's own device in Home Assistant, so a robot or dock
  * without a feature simply doesn't show it.
  */
-const RB_VERSION = "0.1.1";
+const RB_VERSION = "0.1.2";
 const RB_ARM = 5000;       // how long a quick clean waits for the second tap
 const RB_HOLD = 5000;      // how long an accepted button stays lit when nothing reports back
 const RB_DWELL = 45000;    // time in a room before it counts as cleaned, not just crossed
@@ -352,6 +352,7 @@ const rbNear = (d, i, r, g, b, t) => Math.abs(d[i] - r) <= t && Math.abs(d[i + 1
 const rbInside = (x, y, pts) => { let c = false; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const [a, b] = pts[i], [p, q] = pts[j]; if (b > y !== q > y && x < ((p - a) * (y - b)) / (q - b) + a) c = !c; } return c; };
 const rbCentre = (pts) => { let A = 0, X = 0, Y = 0; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const k = pts[j][0] * pts[i][1] - pts[i][0] * pts[j][1]; A += k; X += (pts[j][0] + pts[i][0]) * k; Y += (pts[j][1] + pts[i][1]) * k; } return [X / (3 * A), Y / (3 * A), Math.abs(A / 2)]; };
 
+const rbShape = (b) => { const l = (p) => `M${p.map((q) => q.join()).join("L")}Z`; return b.pts ? [b.pts, ...(b.holes || [])].map(l).join("") : l([[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h]]); };
 // the plan as a grid: which room each spot is in, where the walls are, and how far the nearest wall face is
 const RB_GRID = new WeakMap();
 function rbGrid(plan) {
@@ -367,6 +368,9 @@ function rbGrid(plan) {
   }
   // only faces that look into a room count: the robot never sees the outside of the house
   for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x; if (wall[i] && [i - 1, i + 1, i - w, i + w].some((j) => !wall[j] && room[j])) far[i] = 0; }
+  // so do the fronts of units and furniture, which the robot sees as walls
+  if (plan.furniture) { cx.setTransform(1, 0, 0, 1, 0, 0); cx.clearRect(0, 0, w, h); cx.setTransform(1 / c, 0, 0, 1 / c, -ox / c, -oy / c); for (const b of plan.furniture) cx.fill(new Path2D(rbShape(b)), "evenodd");
+    const q = cx.getImageData(0, 0, w, h).data, u = (i) => q[i * 4 + 3] > 110; for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x; if (u(i) && [i - 1, i + 1, i - w, i + w].some((j) => !u(j) && !wall[j] && room[j])) far[i] = 0; } }
   const D = Math.SQRT2;
   for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x; far[i] = Math.min(far[i], far[i - 1] + 1, far[i - w] + 1, far[i - w - 1] + D, far[i - w + 1] + D); }
   for (let y = h - 2; y > 0; y--) for (let x = w - 2; x > 0; x--) { const i = y * w + x; far[i] = Math.min(far[i], far[i + 1] + 1, far[i + w] + 1, far[i + w + 1] + D, far[i + w - 1] + D); }
@@ -429,7 +433,6 @@ function rbFit(px, w, h, groups, plan, prev) {
   const near = from.map((t) => climb(t, 30, 9, 2)).sort((p, q) => q.v - p.v).slice(0, 5).map((x) => climb(x.t, 14, 1, 1.5, true)).sort((p, q) => q.v - p.v)[0];
   // a different floor can be squeezed to fit, but its rooms come out the wrong size or its walls don't meet the plan's
   const size = (used.reduce((k, g) => k + g.n, 0) * step * step * Math.abs(near.t[0] * near.t[3] - near.t[1] * near.t[2])) / used.reduce((k, g) => k + g.ids.reduce((q, id) => q + rbCentre(plan.rooms[id - 1].pts)[2], 0), 0);
-  if (globalThis.RBDBG) console.log("fit", near.v.toFixed(2), rooms(near.t).toFixed(2), size.toFixed(2));
   if (rooms(near.t) < 0.75 || near.v < 0.8 || size < 0.3 || size > 1.3) return null;
   return { t: near.t, w, h, score: rooms(near.t), v: near.v, at: (x, y) => G.room[at(near.t, x, y)] };
 }
@@ -462,6 +465,7 @@ class RoborockPanel extends RbButtons(HTMLElement) {
       .pic{position:relative;height:300px;border-radius:12px;background:color-mix(in srgb,var(--t) 3%,transparent);overflow:hidden}.pic>svg{width:100%;height:100%;padding:6px}
       @container(min-width:660px){.two{grid-template-columns:minmax(0,1.05fr) minmax(0,1fr)}.right{border-top:0;border-left:1px solid var(--l)}.pic{height:440px}}
       .walls{fill:color-mix(in srgb,var(--m) 75%,var(--card-background-color,#000));pointer-events:none}
+      .furn{pointer-events:none;fill:color-mix(in srgb,var(--t) 9%,transparent);stroke:var(--m);stroke-opacity:.45;stroke-width:1.5;stroke-linejoin:round}.furn .line{fill:none}
       .rm{fill:transparent}.can .rm.has{cursor:pointer}.can .rm.has:hover{fill:color-mix(in srgb,var(--t) 6%,transparent)}
       .rm.sel,.can .rm.sel:hover{fill:color-mix(in srgb,var(--p) 20%,transparent)}.rm.done{fill:color-mix(in srgb,var(--g) 13%,transparent)}.rm:focus-visible{outline:none;stroke:var(--p);stroke-width:5}
       text{fill:var(--m);text-anchor:middle;dominant-baseline:middle;pointer-events:none;paint-order:stroke;stroke:var(--card-background-color,#0e182e);stroke-width:.25em;stroke-linejoin:round}text.sel{fill:var(--p)}text.done{fill:var(--g)}
@@ -475,10 +479,10 @@ class RoborockPanel extends RbButtons(HTMLElement) {
       @container(max-width:599px){.hd,.left,.sec,.fold{padding-left:6px;padding-right:6px}}
       @media(prefers-reduced-motion:reduce){.dot,.trail,.bar i,.fold ha-icon:last-child{transition:none}}
     </style><div class="hd">${RB_IC.bot}<div class="tx"><b></b><span></span></div>${rbBtn("close", "q", RB_IC.close, "Close")}</div>
-    <div class="two"><div class="left"><div class="row tabs" hidden></div><div class="pic"><svg preserveAspectRatio="xMidYMid meet" role="group" aria-label="Floorplan"><g class="r"></g><g class="trail"></g><path class="walls" fill-rule="evenodd"/><g class="d"></g><g class="t"></g></svg><div class="load" hidden>Loading…</div></div><div class="pic cam" hidden></div><div class="st3"></div></div>
+    <div class="two"><div class="left"><div class="row tabs" hidden></div><div class="pic"><svg preserveAspectRatio="xMidYMid meet" role="group" aria-label="Floorplan"><g class="r"></g><g class="furn"></g><g class="trail"></g><path class="walls" fill-rule="evenodd"/><g class="d"></g><g class="t"></g></svg><div class="load" hidden>Loading…</div></div><div class="pic cam" hidden></div><div class="st3"></div></div>
     <div class="right"><div class="ctl"></div><div class="folds"></div></div></div>`;
     const $ = (s) => this.shadowRoot.querySelector(s);
-    this._el = { hd: $(".hd"), two: $(".two"), load: $(".load"), name: $(".hd b"), sub: $(".hd .tx span"), tabs: $(".tabs"), pic: $(".pic"), svg: $(".pic>svg"), cam: $(".cam"), rooms: $(".r"), trail: $(".trail"), walls: $(".walls"), dot: $(".d"), text: $(".t"), stats: $(".st3"), ctl: $(".ctl"), folds: $(".folds") };
+    this._el = { hd: $(".hd"), two: $(".two"), load: $(".load"), name: $(".hd b"), sub: $(".hd .tx span"), tabs: $(".tabs"), pic: $(".pic"), svg: $(".pic>svg"), cam: $(".cam"), rooms: $(".r"), furn: $(".furn"), trail: $(".trail"), walls: $(".walls"), dot: $(".d"), text: $(".t"), stats: $(".st3"), ctl: $(".ctl"), folds: $(".folds") };
     this.shadowRoot.addEventListener("click", (e) => { const b = e.target.closest?.("[data-a]"); if (b && !b.disabled) this._tap(b.dataset.a); });
     this.shadowRoot.addEventListener("keydown", (e) => { const b = e.target.closest?.(".rm[data-a]"); if (b && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); this._tap(b.dataset.a); } });
   }
@@ -536,6 +540,8 @@ class RoborockPanel extends RbButtons(HTMLElement) {
       const n = (P.walls.match(/-?\d+(\.\d+)?/g) || []).map(Number), xs = n.filter((_, i) => i % 2 === 0), ys = n.filter((_, i) => i % 2);
       const x0 = Math.min(...xs), y0 = Math.min(...ys); this._vb = [x0 - 6, y0 - 6, Math.max(...xs) - x0 + 12, Math.max(...ys) - y0 + 12];
       E.svg.setAttribute("viewBox", this._vb.join(" ")); E.walls.setAttribute("d", P.walls);
+      // units and furniture, so the gaps in the path explain themselves
+      rbSet(E.furn, (P.furniture || []).map((b) => (b.pts ? `<path fill-rule="evenodd" d="${rbShape(b)}"` : `<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="${b.rx ?? 3}"`) + (b.color ? ` style="fill:${rbEsc(b.color)};opacity:.55"` : b.outline ? ' class="line"' : "") + "/>").join("") + (P.treads || []).map(([a, b, c, d]) => `<line x1="${a}" y1="${b}" x2="${c}" y2="${d}"/>`).join(""));
     }
     const free = ["docked", "idle"].includes(R.phase), job = R.job(), here = R.out && !["washing", "starting"].includes(R.phase) ? this._planRoom(R.room) : null;
     const box = E.pic.getBoundingClientRect(), fs = 12 * Math.max(this._vb[2] / ((box.width || 340) - 12), this._vb[3] / ((box.height || 300) - 12));
