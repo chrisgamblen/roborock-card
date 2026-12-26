@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.10
+
+- The popup fills the width of a phone. It used to stop at 90%, with a gap on the right.
+
 ## v0.1.9
 
 - A room gets its tick only once the robot's path has covered it. Before, a room it drove through slowly on the way to another could be ticked too.

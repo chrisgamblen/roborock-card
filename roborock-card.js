@@ -7,9 +7,11 @@
  * Everything is found from the vacuum's own device in Home Assistant, so a robot or dock
  * without a feature simply doesn't show it.
  */
-const RB_VERSION = "0.1.9";
+const RB_VERSION = "0.1.10";
 const RB_ARM = 5000;       // how long a quick clean waits for the second tap
 const RB_HOLD = 5000;      // how long an accepted button stays lit when nothing reports back
+// browser_mod fills the screen at these sizes, but its wide style would keep the width below and leave a gap on the right
+const RB_WIDE = "--popup-wide-width:min(960px,90vw);@media (max-width:450px),(max-height:500px){--popup-wide-width:calc(100vw - var(--safe-area-inset-left,0px) - var(--safe-area-inset-right,0px));}";
 const RB_COVER = 0.35;     // share of a room's open floor the path must reach: a clean reaches 60% or more, a drive through under 10%
 const RB_DWELL = 45000;    // time in a room before it counts as cleaned, not just crossed
 const RB_WAIT = 60000;     // how long to believe a command the robot has accepted but Home Assistant has not seen yet
@@ -379,7 +381,7 @@ class RoborockCard extends RbButtons(HTMLElement) {
   _open() {
     const { type, show_rooms, popup, grid_options, layout_options, view_layout, visibility, ...cfg } = this._cfg, content = { ...cfg, type: "custom:roborock-panel" };
     if (customElements.get("browser-mod-popup") || window.browser_mod) {
-      this.dispatchEvent(new CustomEvent("ll-custom", { bubbles: true, composed: true, detail: { browser_mod: { service: "browser_mod.popup", data: { tag: "roborock", dismissable: true, initial_style: "wide", popup_styles: [{ style: "wide", styles: "--popup-wide-width:min(960px,90vw);" }], content, ...(popup || {}) } } } }));
+      this.dispatchEvent(new CustomEvent("ll-custom", { bubbles: true, composed: true, detail: { browser_mod: { service: "browser_mod.popup", data: { tag: "roborock", dismissable: true, initial_style: "wide", popup_styles: [{ style: "wide", styles: RB_WIDE }], content, ...(popup || {}) } } } }));
       return;
     }
     // without browser_mod it opens under the row
