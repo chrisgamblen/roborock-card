@@ -7,7 +7,7 @@
  * Everything is found from the vacuum's own device in Home Assistant, so a robot or dock
  * without a feature simply doesn't show it.
  */
-const RB_VERSION = "0.1.4";
+const RB_VERSION = "0.1.5";
 const RB_ARM = 5000;       // how long a quick clean waits for the second tap
 const RB_HOLD = 5000;      // how long an accepted button stays lit when nothing reports back
 const RB_DWELL = 45000;    // time in a room before it counts as cleaned, not just crossed
@@ -559,7 +559,7 @@ class RoborockPanel extends RbButtons(HTMLElement) {
       .load{position:absolute;inset:0;display:grid;place-items:center;font-size:12px;color:var(--m)}.trail{pointer-events:none;transition:opacity .4s}.dot{fill:var(--p);stroke:var(--card-background-color,#0e182e);pointer-events:none;transition:transform .8s}.dot.warn{fill:var(--w)}
       .st3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.st3 div{border:1px solid var(--l);border-radius:12px;padding:8px 10px;font-size:12px;color:var(--m);font-variant-numeric:tabular-nums}.st3 b{display:block;font-size:17px;line-height:24px;font-weight:500;color:var(--t);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       .lab{font-size:12px;color:var(--m);display:flex;justify-content:space-between;gap:12px}.lab span:first-child{display:flex;align-items:center;gap:8px}.lab span:last-child{text-align:right}.lab .warn{color:var(--w)}
-      .eq{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:8px}.eq .btn{width:100%;min-width:0}.chips{display:flex;flex-wrap:wrap;gap:10px 8px}.go{flex:1;min-width:0}.go span{overflow:hidden;text-overflow:ellipsis}
+      .eq{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(min-content,1fr);gap:8px}.eq.wrap{grid-auto-flow:row;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 8px}.eq .btn{width:100%;min-width:0;padding:0 4px}.chips{display:flex;flex-wrap:wrap;gap:10px 8px}.go{flex:1;min-width:0}.btn.go:not(.no){color:var(--g);border-color:color-mix(in srgb,var(--g) 55%,transparent);background:color-mix(in srgb,var(--g) 12%,transparent)}.btn.go.lit{background:color-mix(in srgb,var(--g) 24%,transparent)}.go span{overflow:hidden;text-overflow:ellipsis}
       .fold{display:flex;align-items:center;gap:12px;width:100%;min-height:44px;padding:0 14px;border:0;border-top:1px solid var(--l);background:none;text-align:left}.fold ha-icon{width:18px;height:18px;--mdc-icon-size:18px;color:var(--m)}.fold ha-icon:last-child{margin-left:-4px;transition:transform .2s}.fold.open ha-icon:last-child{transform:rotate(180deg)}.fold span{margin-left:auto;font-size:12px;color:var(--m)}.fold span.warn{color:var(--w)}.fold+.sec{border-top:0;padding-top:4px}
       .part{display:grid;grid-template-columns:92px 1fr 62px;gap:10px;align-items:center;font-size:12px;color:var(--m)}.part span:last-child{text-align:right}.part i{background:var(--g)}.part.low i{background:var(--w)}.part.low span:last-child{color:var(--w)}
       .set{display:flex;align-items:center;gap:12px}.set>div{flex:1}.set ha-icon{width:18px;height:18px;--mdc-icon-size:18px;color:var(--m)}.set small{display:block;font-size:12px;line-height:18px;color:var(--m)}
@@ -731,6 +731,16 @@ class RoborockPanel extends RbButtons(HTMLElement) {
     if (!l.length) return "";
     return `<div class="lab"><span>${rbMdi("fan")}Suction</span><span>${now && !L[now] ? rbEsc({ smart_mode: "Smart, set in the app", custom: "Custom, set in the app" }[now] || rbCap(now)) : ""}</span></div><div class="eq">${l.map((x) => rbBtn(`fan:${x}`, x === now ? "on" : "", L[x])).join("")}</div>`;
   }
+  // the mop's route (closer lines are slower and cleaner) and how wet it runs, when the mop is on and the job uses it
+  _mopping() {
+    const R = this._R; if (!R.mop || R.s("select.cleaning_mode")?.state === "vacuum") return "";
+    const L = { deep_plus: "Deep+", custom_water_flow: "Custom" }, set = { custom: "Custom, set in the app", smart_mode: "Smart, set in the app" };
+    return [["route", "select.mop_mode", "map-marker-path", "Mop route", ["fast", "standard", "deep", "deep_plus"]], ["water", "select.mop_intensity", "water-outline", "Water", null]].map(([k, id, ic, t, order]) => {
+      const e = R.s(id), all = (e?.attributes.options || []).filter((o) => !["off", "custom", "smart_mode", "vac_followed_by_mop"].includes(o)), l = order ? order.filter((o) => all.includes(o)) : all;
+      if (!e || e.state === "unavailable" || l.length < 2) return "";
+      return `<div class="lab"><span>${rbMdi(ic)}${t}</span><span>${rbEsc(set[e.state] || "")}</span></div><div class="eq${l.length > 5 ? " wrap" : ""}">${l.map((o) => rbBtn(`${k}:${o}`, o === e.state ? "on" : "", L[o] || rbCap(o))).join("")}</div>`;
+    }).join("");
+  }
   _drawControls() {
     const R = this._R, p = R.phase, E = this._el; let h = "";
     if (p === "offline") h = `<div class="sec"><div class="lab"><span>Home Assistant can't reach the robot.</span></div></div>`;
@@ -742,11 +752,12 @@ class RoborockPanel extends RbButtons(HTMLElement) {
       if (list.length) h += `<div class="chips">${list.map((r) => rbBtn(`seg:${r.id}`, "w" + (this._sel.includes(r.id) ? " on" : ""), rbRoomIcon(r.name) + rbEsc(r.name))).join("")}</div>`;
       if (R.mop && mo.includes("mop")) h += `<div class="eq">${mo.map((o) => rbBtn(`mode:${o}`, o === mode.state ? "on" : "", mi[o] + ML[o])).join("")}</div>`;
       if (!(R.mop && mode?.state === "mop")) h += this._suction();
+      h += this._mopping();
       if (this._all.length) h += `<div class="eq">${rbBtn("pass:1", this._twice ? "" : "on", rbMdi("numeric-1-circle-outline") + "Once")}${rbBtn("pass:2", this._twice ? "on" : "", rbMdi("numeric-2-circle-outline") + "Twice")}</div>`;
-      h += `<div class="row">${rbBtn("start", "w on go", `${RB_IC.play}<span>Clean ${rbEsc(what)}</span>`)}${p === "idle" ? rbBtn("dock", "", RB_IC.home, "Back to dock") : ""}${rbBtn("find", "", RB_IC.find, "Find it")}</div></div>`;
+      h += `<div class="row">${rbBtn("start", "w go", `${RB_IC.play}<span>Clean ${rbEsc(what)}</span>`)}${p === "idle" ? rbBtn("dock", "", RB_IC.home, "Back to dock") : ""}${rbBtn("find", "", RB_IC.find, "Find it")}</div></div>`;
     } else {
       const job = this._names(R.job()), pc = R.progress;
-      h = `<div class="sec">${pc != null ? `<div class="bar"><i style="transform:scaleX(${Math.min(100, pc) / 100})"></i></div>` : ""}<div class="row">${p === "cleaning" || p === "starting" ? rbBtn("pause", "w on", RB_IC.pause + "Pause") : p === "returning" ? rbBtn("pause", "w", RB_IC.pause + "Stop here") : rbBtn("resume", "w", RB_IC.play + "Carry on")}${p === "returning" ? "" : rbBtn("dock", "w", RB_IC.home + "Dock")}<span class="gap"></span>${rbBtn("find", "w", RB_IC.find + "Find it")}</div>${job ? `<div class="lab"><span>Cleaning</span><span>${rbEsc(job)}</span></div>` : ""}</div><div class="sec">${this._suction()}</div>`;
+      h = `<div class="sec">${pc != null ? `<div class="bar"><i style="transform:scaleX(${Math.min(100, pc) / 100})"></i></div>` : ""}<div class="row">${p === "cleaning" || p === "starting" ? rbBtn("pause", "w on", RB_IC.pause + "Pause") : p === "returning" ? rbBtn("pause", "w", RB_IC.pause + "Stop here") : rbBtn("resume", "w", RB_IC.play + "Carry on")}${p === "returning" ? "" : rbBtn("dock", "w", RB_IC.home + "Dock")}<span class="gap"></span>${rbBtn("find", "w", RB_IC.find + "Find it")}</div>${job ? `<div class="lab"><span>Cleaning</span><span>${rbEsc(job)}</span></div>` : ""}</div><div class="sec">${this._suction()}${this._mopping()}</div>`;
     }
     rbSet(E.ctl, h);
   }
@@ -801,6 +812,7 @@ class RoborockPanel extends RbButtons(HTMLElement) {
     else if (a === "start") return void this._do(key, R.start([...this._sel], this._twice, this._all));
     else if (a === "fan") return void this._do(key, R.call("vacuum", "set_fan_speed", { fan_speed: v }));
     else if (a === "mode") return void this._do(key, R.call("select", "select_option", { option: v }, R.eid("select.cleaning_mode")));
+    else if (a === "route" || a === "water") return void this._do(key, R.call("select", "select_option", { option: v }, R.eid(a === "route" ? "select.mop_mode" : "select.mop_intensity")));
     else if (a === "dockjob") return void this._do(key, R.call("switch", "toggle", {}, R.eid(`switch.${v}`)));
     else if (a === "sw") return void this._do(key, R.call("switch", "toggle", {}, v === "dnd" ? R.eid("switch.dnd_switch", "switch.do_not_disturb") : R.eid("switch.child_lock")), 1500);
     else return void this._do(key, R.act(a), a === "pause" ? 1500 : RB_HOLD);

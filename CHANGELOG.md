@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.1.5
+
+- Mop route (Fast, Standard, Deep, Deep+) and water level in the popup, while the mop is fitted and the job isn't vacuum only. Each shows only what your robot offers.
+- The popup's Clean button is green, so it no longer looks like a selected option.
+
 ## v0.1.4
 
 - Floor the robot thinks it saw behind a solid wall no longer throws the path off. If a wall cuts a piece off its room and the robot has never driven there, it is left out of the line-up.
