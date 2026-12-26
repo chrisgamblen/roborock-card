@@ -7,7 +7,7 @@
  * Everything is found from the vacuum's own device in Home Assistant, so a robot or dock
  * without a feature simply doesn't show it.
  */
-const RB_VERSION = "0.1.7";
+const RB_VERSION = "0.1.8";
 const RB_ARM = 5000;       // how long a quick clean waits for the second tap
 const RB_HOLD = 5000;      // how long an accepted button stays lit when nothing reports back
 const RB_DWELL = 45000;    // time in a room before it counts as cleaned, not just crossed
@@ -50,14 +50,16 @@ const RB_ART = (() => {
     return docks[dock] + (bot === "flat" ? "" : `<path d="M19 ${y}v-1.3a1.8 1.8 0 0 1 1.8-1.8h6.4a1.8 1.8 0 0 1 1.8 1.8v1.3" ${B}/>`) + solid(`rect x="${24 - w / 2}" y="${y}" width="${w}" height="${h}" rx="${r}"`)
       + (bot === "cams" ? dots([20.8, 27.2], m, 1.5) : bot === "flat" ? `<path d="M22.6 ${m}h2.8" stroke-width="2"/>` : `<path d="M${24 - w / 2 + 4.5} ${m + 0.3}h${w - 9}" opacity=".5"/>`);
   };
-  /* for the floorplan: the robot's middle is 0,0 and its radius 1, with the wall above it */
-  const back = { station: 2.02, bin: 1.78, plate: 1.5 };
-  const box = (x, y, w, h, r) => `<rect class="pd" x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}"/>`;
-  const plan = (bot, dock, parked) => {
-    const body = `<circle class="pr" r="1"/>` + (bot === "flat" ? '<circle class="pl" cy="-.4" r=".22"/>' : '<circle class="pl" r=".36"/>');
-    if (!dock) return body;
-    return (parked ? body + '<path class="pl" d="M-.52 .58A.78 .78 0 0 0 .52 .58"/>' : '<circle class="pe" r="1"/>') + (dock === "station" ? box(-1.16, -2, 2.32, 1.5, 0.34) + '<path class="pl" d="M-1.16 -1.45H1.16"/>' : dock === "bin" ? box(-1.1, -1.76, 2.2, 1.0, 0.34) + '<circle class="pl" cx="-.5" cy="-1.26" r=".26"/><circle class="pl" cx=".5" cy="-1.26" r=".26"/>' : box(-0.7, -1.48, 1.4, 0.6, 0.2));
+  /* for the floorplan: the same drawing from above, with the robot's middle at 0,0, its radius 1 and the wall above it */
+  const back = { station: 1.84, bin: 1.84, plate: 1.63 }; // from the robot's middle to the back of the dock
+  const G = 'fill="var(--gr)"', on = (tag) => `<${tag} ${G}/><${tag} fill="currentColor" fill-opacity=".2"/>`;
+  const over = {
+    station: on('rect x="7.5" y="23.5" width="33" height="19.5" rx="4"') + '<path d="M24 23.5V43"/>', // two lids, side by side
+    bin: on('rect x="8.5" y="29" width="31" height="14" rx="5"') + '<circle cx="17" cy="36" r="4.1"/><circle cx="31" cy="36" r="4.1"/>',
+    plate: on('rect x="14" y="31.5" width="20" height="8.5" rx="3"') + '<path d="M21 35.8h6" opacity=".6"/>',
   };
+  const small = (bot) => `<g transform="translate(24 17.3) scale(.72) translate(-24 -24)" stroke-width="2.35"><circle cx="24" cy="24" r="19.5" ${G}/>${above(bot)}</g>`;
+  const plan = (bot, dock, parked) => `<g transform="scale(.0714) rotate(${dock ? 180 : 0}) translate(-24 -17.3)" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${dock && !parked ? '<circle cx="24" cy="17.3" r="14" stroke-dasharray="3.4 3.9" opacity=".7"/>' : small(bot)}${dock ? over[dock] : ""}</g>`;
   return { above: (b, busy) => wrap(above(b, busy)), home: (b, d) => wrap(home(b, d)), dock: (d) => wrap(d === "plate" ? docks.plate + '<path d="M24.9 23l-3 4h4.2l-3 4" stroke-width="1.5"/>' : docks[d]), plan, back };
 })();
 const rbMdi = (n) => `<ha-icon icon="mdi:${n}"></ha-icon>`;
@@ -394,6 +396,8 @@ class RoborockCard extends RbButtons(HTMLElement) {
 // the integration's fixed colour for each room number, and for the path
 const RB_ROOM_RGB = [[240,178,122],[133,193,233],[217,136,128],[52,152,219],[205,97,85],[243,156,18],[88,214,141],[245,176,65],[252,212,81],[72,201,176],[84,153,199],[133,193,233],[245,176,65],[82,190,128],[72,201,176],[165,105,189]];
 const rbRoomKey = (id) => { const c = RB_ROOM_RGB[(((id - 1) % 16) + 16) % 16]; return (c[0] << 16) | (c[1] << 8) | c[2]; };
+// the dock is drawn half see-through, so its colour depends on what is under it: a room, the path, a wall or nothing
+const RB_DOCK_RGB = new Set([...RB_ROOM_RGB, [147,194,238], [93,109,126], [100,196,254], [32,115,185], [19,87,148], [102,254,218]].flatMap((c) => { const m = [102, 254, 218].map((v, i) => Math.round((v * 127 + c[i] * 128) / 255)), o = []; for (let i = 0; i < 27; i++) o.push(((m[0] + (i % 3) - 1) << 16) | ((m[1] + (Math.floor(i / 3) % 3) - 1) << 8) | (m[2] + Math.floor(i / 9) - 1)); return o; }));
 const rbNear = (d, i, r, g, b, t) => Math.abs(d[i] - r) <= t && Math.abs(d[i + 1] - g) <= t && Math.abs(d[i + 2] - b) <= t;
 const rbInside = (x, y, pts) => { let c = false; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const [a, b] = pts[i], [p, q] = pts[j]; if (b > y !== q > y && x < ((p - a) * (y - b)) / (q - b) + a) c = !c; } return c; };
 const rbCentre = (pts) => { let A = 0, X = 0, Y = 0; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const k = pts[j][0] * pts[i][1] - pts[i][0] * pts[j][1]; A += k; X += (pts[j][0] + pts[i][0]) * k; Y += (pts[j][1] + pts[i][1]) * k; } return [X / (3 * A), Y / (3 * A), Math.abs(A / 2)]; };
@@ -417,14 +421,15 @@ function rbGrid(plan) {
   // only faces that look into a room count: the robot never sees the outside of the house
   for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x; if (wall[i] && [i - 1, i + 1, i - w, i + w].some((j) => !wall[j] && room[j])) far[i] = edge[i] = 0; }
   // so do the fronts of units and furniture, which the robot sees as walls
+  const unit = new Uint8Array(w * h);
   if (plan.furniture) { cx.setTransform(1, 0, 0, 1, 0, 0); cx.clearRect(0, 0, w, h); cx.setTransform(1 / c, 0, 0, 1 / c, -ox / c, -oy / c); for (const b of plan.furniture) cx.fill(new Path2D(rbShape(b)), "evenodd");
-    const q = cx.getImageData(0, 0, w, h).data, u = (i) => q[i * 4 + 3] > 110; for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x; if (u(i) && [i - 1, i + 1, i - w, i + w].some((j) => !u(j) && !wall[j] && room[j])) far[i] = 0; } }
+    const q = cx.getImageData(0, 0, w, h).data, u = (i) => q[i * 4 + 3] > 110; for (let i = 0; i < unit.length; i++) unit[i] = u(i) ? 1 : 0; for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x; if (u(i) && [i - 1, i + 1, i - w, i + w].some((j) => !u(j) && !wall[j] && room[j])) far[i] = 0; } }
   const D = Math.SQRT2;
   for (const f of [far, edge]) {
     for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x; f[i] = Math.min(f[i], f[i - 1] + 1, f[i - w] + 1, f[i - w - 1] + D, f[i - w + 1] + D); }
     for (let y = h - 2; y > 0; y--) for (let x = w - 2; x > 0; x--) { const i = y * w + x; f[i] = Math.min(f[i], f[i + 1] + 1, f[i + w] + 1, f[i + w + 1] + D, f[i + w - 1] + D); }
   }
-  G = { c, w, h, ox, oy, room, wall, far, edge }; RB_GRID.set(plan, G); return G;
+  G = { c, w, h, ox, oy, room, wall, far, edge, unit }; RB_GRID.set(plan, G); return G;
 }
 
 /*
@@ -603,7 +608,7 @@ class RoborockPanel extends RbButtons(HTMLElement) {
       .rm.sel,.can .rm.sel:hover{fill:color-mix(in srgb,var(--p) 20%,transparent)}.rm.done{fill:color-mix(in srgb,var(--g) 13%,transparent)}.rm:focus-visible{outline:none;stroke:var(--p);stroke-width:5}
       text{fill:var(--m);text-anchor:middle;dominant-baseline:middle;pointer-events:none;paint-order:stroke;stroke:var(--card-background-color,#0e182e);stroke-width:.25em;stroke-linejoin:round}text.sel{fill:var(--p)}text.done{fill:var(--g)}
       .load{position:absolute;inset:0;display:grid;place-items:center;font-size:12px;color:var(--m)}.trail{pointer-events:none;transition:opacity .4s}.dot{color:var(--p);pointer-events:none;transition:transform .8s}.dot.warn{color:var(--w)}.dot.rest{color:var(--m)}.dot.home{color:var(--g)}.dot.off{opacity:.6;color:var(--m)}
-      .pr,.pd{fill:currentColor;stroke:var(--card-background-color,#0e182e);stroke-width:.16}.pl{fill:none;stroke:var(--card-background-color,#0e182e);stroke-width:.17}.pe{fill:none;stroke:currentColor;stroke-width:.14;stroke-dasharray:.32 .3}.halo{fill:var(--g);opacity:.2;filter:blur(.35px)}
+      .k,.d,.dot{--gr:color-mix(in srgb,var(--t) 3%,var(--card-background-color,#0e182e))}.halo{fill:url(#rb-glow);opacity:.45}.gs{stop-color:var(--g)}
       .st3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.st3 div{border:1px solid var(--l);border-radius:12px;padding:8px 10px;font-size:12px;color:var(--m);font-variant-numeric:tabular-nums}.st3 b{display:block;font-size:17px;line-height:24px;font-weight:500;color:var(--t);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       .lab{font-size:12px;color:var(--m);display:flex;justify-content:space-between;gap:12px}.lab span:first-child{display:flex;align-items:center;gap:8px}.lab span:last-child{text-align:right}.lab .warn{color:var(--w)}
       .eq{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(min-content,1fr);gap:8px}.eq.wrap{grid-auto-flow:row;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 8px}.eq .btn{width:100%;min-width:0;padding:0 4px}.chips{display:flex;flex-wrap:wrap;gap:10px 8px}.go{flex:1;min-width:0}.btn.go:not(.no){color:var(--g);border-color:color-mix(in srgb,var(--g) 55%,transparent);background:color-mix(in srgb,var(--g) 12%,transparent)}.btn.go.lit{background:color-mix(in srgb,var(--g) 24%,transparent)}.go span{overflow:hidden;text-overflow:ellipsis}
@@ -613,7 +618,7 @@ class RoborockPanel extends RbButtons(HTMLElement) {
       @container(max-width:599px){.hd,.left,.sec,.fold{padding-left:6px;padding-right:6px}}
       @media(prefers-reduced-motion:reduce){.dot,.trail,.bar i,.fold ha-icon:last-child{transition:none}}
     </style><div class="hd"><span class="bot"></span><div class="tx"><b></b><span></span></div>${rbBtn("close", "q", RB_IC.close, "Close")}</div>
-    <div class="two"><div class="left"><div class="row tabs" hidden></div><div class="pic"><svg preserveAspectRatio="xMidYMid meet" role="group" aria-label="Floorplan"><g class="r"></g><g class="furn"></g><g class="trail"></g><path class="walls" fill-rule="evenodd"/><g class="k"></g><g class="d"></g><g class="t"></g></svg><div class="load" hidden>Loading…</div></div><div class="pic cam" hidden></div><div class="st3"></div></div>
+    <div class="two"><div class="left"><div class="row tabs" hidden></div><div class="pic"><svg preserveAspectRatio="xMidYMid meet" role="group" aria-label="Floorplan"><defs><radialGradient id="rb-glow"><stop class="gs" offset="0" stop-opacity=".9"/><stop class="gs" offset="1" stop-opacity="0"/></radialGradient></defs><g class="r"></g><g class="furn"></g><g class="trail"></g><path class="walls" fill-rule="evenodd"/><g class="k"></g><g class="d"></g><g class="t"></g></svg><div class="load" hidden>Loading…</div></div><div class="pic cam" hidden></div><div class="st3"></div></div>
     <div class="right"><div class="ctl"></div><div class="folds"></div></div></div>`;
     const $ = (s) => this.shadowRoot.querySelector(s);
     this._el = { bot: $(".hd .bot"), hd: $(".hd"), two: $(".two"), load: $(".load"), name: $(".hd b"), sub: $(".hd .tx span"), tabs: $(".tabs"), pic: $(".pic"), svg: $(".pic>svg"), cam: $(".cam"), rooms: $(".r"), furn: $(".furn"), trail: $(".trail"), walls: $(".walls"), dot: $(".d"), dock: $(".k"), text: $(".t"), stats: $(".st3"), ctl: $(".ctl"), folds: $(".folds") };
@@ -686,24 +691,27 @@ class RoborockPanel extends RbButtons(HTMLElement) {
     rbSet(E.text, P.rooms.filter((r) => this._on[r.id]).map((r) => { const c = cls(r.id), q = r.label || rbCentre(r.pts); return `<text class="${c}" x="${q[0]}" y="${q[1]}" font-size="${fs.toFixed(1)}">${rbEsc(rbCap(r.id))}${c === "done" ? " ✓" : ""}</text>`; }).join(""));
     // the robot: where its map shows it, else, while it is out, under the name of the room it says it is in
     const pr = here && P.rooms.find((r) => r.id === here), q = pr && (pr.label || rbCentre(pr.pts)), out = R.out && !["washing", "starting"].includes(R.phase), at = this._bot || (out && q ? [q[0], q[1] + fs * 1.5] : null);
-    const { bot, dock } = R.art, r = Math.max(17.5, fs * 0.8), parked = R.home && !!at; // true to scale unless that is too small to see
+    const { bot, dock } = R.art, r = Math.max(17.5, fs * 0.55), parked = R.home && !!at, back = r * RB_ART.back[dock]; // true to scale unless that is too small to see
     const put = (g, [x, y], html, cls, tilt = 0) => { const fresh = !g.firstChild; rbSet(g, `<g transform="rotate(${tilt}) scale(${r.toFixed(2)})">${html}</g>`); g.setAttribute("class", `dot ${cls}`); if (fresh) g.style.transition = "none"; g.style.transform = `translate(${x}px,${y}px)`; if (fresh) { g.getBoundingClientRect(); g.style.transition = ""; } }; // appears in place, then glides
-    // the empty dock, while the robot is away
-    const near = this._dock && at && Math.hypot(at[0] - this._dock[0], at[1] - this._dock[1]) < 2.2 * r; // the robot hides part of it on the map, so its place can't be told
-    const spot = !parked && this._dock && !near && this._stand(this._dock, r * RB_ART.back[dock]);
-    if (spot) put(E.dock, spot.at, RB_ART.plan(bot, dock, false), "off", spot.tilt); else { rbSet(E.dock, ""); E.dock.removeAttribute("class"); }
+    // where the dock is and which way it faces is learned while the robot is on it, and kept for when it is away
+    const mem = `rb-dock-${R.id}|${this._cfg.plan}|${R.s("select.selected_map")?.state || ""}`; let known = null; try { known = JSON.parse(localStorage.getItem(mem)); } catch {}
+    if (parked && this._dock) { const [dx, dy] = [this._dock[0] - at[0], this._dock[1] - at[1]]; known = { at, tilt: Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 90 : 270) : dy > 0 ? 180 : 0 }; try { localStorage.setItem(mem, JSON.stringify(known)); } catch {} }
+    else if (parked && known && Math.hypot(at[0] - known.at[0], at[1] - known.at[1]) > 60) known = null; // the dock was moved
+    const spot = known || (!parked && this._dock && { at: this._dock });
+    if (spot && !parked) { const q = this._stand(spot.at, back, spot.tilt); put(E.dock, q.at, RB_ART.plan(bot, dock, false), "off", q.tilt); } else { rbSet(E.dock, ""); E.dock.removeAttribute("class"); }
     if (!at || R.phase === "offline") { rbSet(E.dot, ""); E.dot.removeAttribute("class"); return; }
-    const s = parked ? this._stand(at, r * RB_ART.back[dock]) : { at, tilt: 0 };
-    put(E.dot, s.at, parked ? `<circle class="halo${R.battery != null && R.battery < 100 ? " pulse" : ""}" cy="-.4" r="2.3"/>${RB_ART.plan(bot, dock, true)}` : RB_ART.plan(bot, null), parked ? "home" : out && !["cleaning", "returning"].includes(R.phase) ? "warn" : out ? "" : "rest", s.tilt);
+    const s = parked ? this._stand(at, back, known?.tilt) : { at, tilt: 0 };
+    put(E.dot, s.at, parked ? `<circle class="halo${R.battery != null && R.battery < 100 ? " pulse" : ""}" cy="-.4" r="2.6"/>${RB_ART.plan(bot, dock, true)}` : RB_ART.plan(bot, null), parked ? "home" : out && !["cleaning", "returning"].includes(R.phase) ? "warn" : out ? "" : "rest", s.tilt);
     if (out) E.trail.style.opacity = 1;
   }
 
-  // docks stand against a wall: turn the drawing to face away from the nearest one, with its back touching it
-  _stand([x, y], back) {
-    const G = rbGrid(this._plan), hit = [[0, -1, 0], [1, 0, 90], [0, 1, 180], [-1, 0, 270]].map(([dx, dy, tilt]) => {
-      let d = 0; for (; d < 160; d += G.c) { const X = Math.floor((x + dx * d - G.ox) / G.c), Y = Math.floor((y + dy * d - G.oy) / G.c), i = Y * G.w + X; if (X < 0 || Y < 0 || X >= G.w || Y >= G.h || G.wall[i] || !G.room[i]) break; }
-      return { dx, dy, tilt, d };
-    }).sort((a, b) => a.d - b.d)[0], shift = Math.abs(back - hit.d) < 40 ? back - hit.d : 0;
+  // put a dock's back against what is behind it, a wall or a unit. Without a known direction, that is the nearest wall.
+  _stand([x, y], back, tilt) {
+    const G = rbGrid(this._plan), look = ([dx, dy, a], units) => {
+      let d = 0, free = !units; for (; d < 160; d += G.c) { const X = Math.floor((x + dx * d - G.ox) / G.c), Y = Math.floor((y + dy * d - G.oy) / G.c), i = Y * G.w + X; if (X < 0 || Y < 0 || X >= G.w || Y >= G.h || G.wall[i] || !G.room[i]) break; if (units) { if (!G.unit[i]) free = true; else if (free) break; } }
+      return { dx, dy, tilt: a, d };
+    }, ways = [[0, -1, 0], [1, 0, 90], [0, 1, 180], [-1, 0, 270]];
+    const hit = tilt == null ? ways.map((q) => look(q)).sort((a, b) => a.d - b.d)[0] : look(ways[tilt / 90], true), shift = Math.abs(back - hit.d) < 1.5 * back ? back - hit.d : 0;
     return { at: [x - hit.dx * shift, y - hit.dy * shift], tilt: hit.tilt };
   }
 
@@ -737,7 +745,7 @@ class RoborockPanel extends RbButtons(HTMLElement) {
       let n = 0, bx = 0, by = 0, any = false, m = 0, cx0 = 0, cy0 = 0;
       for (let i = 0; i < d.length; i += 4) {
         if (rbNear(d, i, 255, 255, 255, 2) && d[i + 3] > 200) { n++; bx += (i / 4) % w; by += Math.floor(i / 4 / w); }
-        else if (rbNear(d, i, 118, 223, 226, 2) && d[i + 3] > 200) { m++; cx0 += (i / 4) % w; cy0 += Math.floor(i / 4 / w); } // the dock
+        else if (d[i + 3] > 100 && RB_DOCK_RGB.has((d[i] << 16) | (d[i + 1] << 8) | d[i + 2])) { m++; cx0 += (i / 4) % w; cy0 += Math.floor(i / 4 / w); } // the dock
         const on = d[i + 3] > 200 && rbNear(d, i, 147, 194, 238, 2); any = any || on;
         d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = on ? 255 : 0;
       }

@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.8
+
+- The robot and dock on the floorplan are smaller and drawn in lines, without the dark outline.
+- Docks face the way Roborock's own map shows them, and stand with their back against the wall or unit behind them. The card remembers the place for when the robot is out.
+- A washing station seen from above shows its two lids side by side.
+
 ## v0.1.7
 
 - New icons. When home, the robot stands on its own kind of dock: a washing station, a bin-emptying dock or a plain charging plate. When out, it's seen from above, with its laser turning while it cleans.
