@@ -7,7 +7,7 @@
  * Everything is found from the vacuum's own device in Home Assistant, so a robot or dock
  * without a feature simply doesn't show it.
  */
-const RB_VERSION = "0.1.3";
+const RB_VERSION = "0.1.4";
 const RB_ARM = 5000;       // how long a quick clean waits for the second tap
 const RB_HOLD = 5000;      // how long an accepted button stays lit when nothing reports back
 const RB_DWELL = 45000;    // time in a room before it counts as cleaned, not just crossed
@@ -406,6 +406,35 @@ function rbTrail(href, w, h, t, id) {
   }
   return o;
 }
+// A robot can "see" floor behind a solid wall, from a reflection or a window, and add it to the room next to it.
+// So where a wall cuts a piece off the rest of its room, and the robot has only ever driven in the rest, that piece is left out.
+function rbGhost(px, w, h, step, by) {
+  const W = Math.ceil(w / step), H = Math.ceil(h / step), N = W * H, kind = new Uint8Array(N), key = new Int32Array(N), part = new Int32Array(N), parts = [null], skip = new Uint8Array(N), floor = new Set(RB_ROOM_RGB.map((_, i) => rbRoomKey(i + 1))); // kind: 1 floor, 2 path, 3 wall
+  for (let y = 0, j = 0; y < h; y += step) for (let x = 0; x < w; x += step, j++) {
+    const i = (y * w + x) * 4; if (px[i + 3] < 200) continue;
+    key[j] = (px[i] << 16) | (px[i + 1] << 8) | px[i + 2];
+    // the robot and its dock are drawn over the walls they stand against, so they join nothing up
+    kind[j] = rbNear(px, i, 147, 194, 238, 2) ? 2 : rbNear(px, i, 93, 109, 126, 1) || rbNear(px, i, 100, 196, 254, 1) ? 3 : floor.has(key[j]) ? 1 : 0;
+  }
+  const next = (j) => [j % W ? j - 1 : -1, (j + 1) % W ? j + 1 : -1, j - W, j + W];
+  for (let j = 0; j < N; j++) {
+    if (part[j] || !kind[j] || kind[j] === 3) continue;
+    const P = { path: 0, n: new Map() }, id = parts.push(P) - 1, todo = [j]; part[j] = id;
+    while (todo.length) { const q = todo.pop(); if (kind[q] === 2) P.path++; else if (by.has(key[q])) P.n.set(key[q], (P.n.get(key[q]) || 0) + 1); for (const r of next(q)) if (r >= 0 && r < N && kind[r] && kind[r] !== 3 && !part[r]) { part[r] = id; todo.push(r); } }
+  }
+  const been = new Set(); for (const P of parts) if (P && P.path > 5) for (const [k, n] of P.n) if (n > 20) been.add(k);
+  const size = (P) => [...P.n.values()].reduce((a, b) => a + b, 0), all = parts.reduce((k, P) => k + (P ? size(P) : 0), 0);
+  // small pieces, such as the floor between two units, are real and stay
+  const drop = parts.map((P) => !!P && !P.path && size(P) > all * 0.05 && [...P.n.keys()].every((k) => been.has(k)));
+  if (!drop.includes(true)) return skip;
+  for (let j = 0; j < N; j++) {
+    if (kind[j] !== 3) { if (drop[part[j]]) skip[j] = 1; continue; }
+    // a wall goes too when it only borders such a piece
+    let good = false, bad = false; for (let b = -3; b <= 3; b++) for (let a = -3; a <= 3; a++) { const q = j + b * W + a, p = q >= 0 && q < N ? part[q] : 0; if (p) { if (drop[p]) bad = true; else good = true; } }
+    if (bad && !good) skip[j] = 1;
+  }
+  return skip;
+}
 // rooms in one line along the plan: start each doorway where the map changes colour, then nudge them all.
 // Here the path also has to keep half a robot's width from the walls, which is what finds the doorways.
 function rbBend(near, by, inR, plan, score, nudge) {
@@ -442,8 +471,9 @@ function rbBend(near, by, inR, plan, score, nudge) {
 function rbFit(px, w, h, groups, plan, prev) {
   const G = rbGrid(plan), by = new Map(groups.map((g) => [g.key, { ids: g.ids.map((id) => plan.rooms.findIndex((r) => r.id === id) + 1), n: 0, x: 0, y: 0 }]));
   const step = Math.max(1, Math.round(Math.sqrt((w * h) / 250000))), inR = [], onW = [], onP = [];
-  for (let y = 0; y < h; y += step) for (let x = 0; x < w; x += step) {
-    const i = (y * w + x) * 4; if (px[i + 3] < 200) continue;
+  const skip = rbGhost(px, w, h, step, by);
+  for (let y = 0, j = 0; y < h; y += step) for (let x = 0; x < w; x += step, j++) {
+    const i = (y * w + x) * 4; if (px[i + 3] < 200 || skip[j]) continue;
     if (rbNear(px, i, 147, 194, 238, 2)) { onP.push([x, y]); continue; }
     if (rbNear(px, i, 93, 109, 126, 1) || rbNear(px, i, 100, 196, 254, 1)) { onW.push([x, y]); continue; }
     const g = by.get((px[i] << 16) | (px[i + 1] << 8) | px[i + 2]); if (g) { g.n++; g.x += x; g.y += y; inR.push([x, y, g]); }

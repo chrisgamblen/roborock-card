@@ -1,6 +1,6 @@
 # Roborock card
 
-Version 0.1.3. A slim card for one Roborock robot, and a popup with your floorplan and all its controls. It uses Home Assistant's built-in [Roborock integration](https://www.home-assistant.io/integrations/roborock/), and browser_mod for the popup. Without browser_mod, the controls open under the row instead.
+Version 0.1.4. A slim card for one Roborock robot, and a popup with your floorplan and all its controls. It uses Home Assistant's built-in [Roborock integration](https://www.home-assistant.io/integrations/roborock/), and browser_mod for the popup. Without browser_mod, the controls open under the row instead.
 
 ## Install with HACS
 
@@ -73,4 +73,4 @@ A JSON file with the walls as one SVG path and each room as a list of corner poi
 
 ## If the path doesn't appear
 
-The card lines the path up by comparing Roborock's map with the plan: the rooms both have, the walls and furniture the robot saw, and a path that can't go through walls. Where the rooms lie in one line, it lines up each doorway separately, so it copes with a plan that has one room drawn too long or too short. It needs at least two matching rooms. If it can't do that reliably, it leaves the path off and shows the robot's room instead. The integration's options must keep **Show rooms** on, and **Show walls** makes the match much closer.
+The card lines the path up by comparing Roborock's map with the plan: the rooms both have, the walls and furniture the robot saw, and a path that can't go through walls. Where the rooms lie in one line, it lines up each doorway separately, so it copes with a plan that has one room drawn too long or too short. Floor it saw behind a solid wall but never drove on is ignored. It needs at least two matching rooms. If it can't do that reliably, it leaves the path off and shows the robot's room instead. The integration's options must keep **Show rooms** on, and **Show walls** makes the match much closer.
