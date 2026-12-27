@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.3.6
+
+- Every progress line is 2px, in the popup and on the slim card, as it already was on a floorplan card.
+
 ## v1.3.5
 
 - With rooms picked, the button says how many: "Clean 1 room", "Clean 3 rooms". The line under the name lists them.

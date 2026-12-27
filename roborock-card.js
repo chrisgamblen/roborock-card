@@ -7,7 +7,7 @@
  * Everything is found from the vacuum's own device in Home Assistant, so a robot or dock
  * without a feature simply doesn't show it.
  */
-const RB_VERSION = "1.3.5";
+const RB_VERSION = "1.3.6";
 const RB_ARM = 5000;       // how long a quick clean waits for the second tap
 const RB_HOLD = 5000;      // how long an accepted button stays lit when nothing reports back
 // browser_mod fills the screen at these sizes, but its wide style would keep the width below and leave a gap on the right
@@ -286,7 +286,7 @@ const RB_CSS = `
   @keyframes rb-mq{0%,20%{transform:none}50%,70%{transform:translateX(var(--d))}100%{transform:none}}
   @media(prefers-reduced-motion:reduce){.scroll>.mq{animation:none}.scroll{-webkit-mask-image:none;mask-image:none}.btn::before,.bar i{transition:none}}
   .row{display:flex;gap:8px;align-items:center}.gap{flex:1}
-  .bar{height:3px;border-radius:2px;background:color-mix(in srgb,var(--t) 10%,transparent);overflow:hidden}.bar i{display:block;height:100%;background:var(--p);transform-origin:0 50%;transition:transform .4s}
+  .bar{height:2px;border-radius:2px;background:color-mix(in srgb,var(--t) 10%,transparent);overflow:hidden}.bar i{display:block;height:100%;background:var(--p);transform-origin:0 50%;transition:transform .4s}
 `;
 
 // tap feedback shared by both elements: lit once Home Assistant accepts, red if it refuses
@@ -364,7 +364,7 @@ class RoborockCard extends RbButtons(HTMLElement) {
       .in{padding:8px 10px;container-type:inline-size}@container(max-width:280px){.u{display:none}}
       :host([inside]){--g:color-mix(in srgb,var(--success-color,#4caf50) 70%,var(--secondary-text-color))}
       :host([inside]) ha-card{border:0;border-top:1px solid var(--l);border-radius:0;background:none;box-shadow:none;backdrop-filter:none}
-      :host([inside]) .in{padding:10px 16px}:host([inside]) .rooms{padding:6px 16px 12px}:host([inside]) .edge{top:0;bottom:auto;height:2px}
+      :host([inside]) .in{padding:10px 16px}:host([inside]) .rooms{padding:6px 16px 12px}:host([inside]) .edge{top:0;bottom:auto}
       .rooms{display:flex;gap:8px;width:0;min-width:100%;margin-top:-6px;padding:6px 10px 10px;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}.rooms::-webkit-scrollbar{display:none}
       .rooms.more{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 26px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 26px),transparent)}
       .edge{position:absolute;left:0;right:0;bottom:0;border-radius:0}
