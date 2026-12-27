@@ -1,6 +1,6 @@
 # Roborock card
 
-Version 1.3.1. A slim card for one Roborock robot, and a popup with your floorplan and all its controls. It uses Home Assistant's built-in [Roborock integration](https://www.home-assistant.io/integrations/roborock/), and browser_mod for the popup. Without browser_mod, the controls open under the row instead.
+Version 1.3.2. A slim card for one Roborock robot, and a popup with your floorplan and all its controls. It uses Home Assistant's built-in [Roborock integration](https://www.home-assistant.io/integrations/roborock/), and browser_mod for the popup. Without browser_mod, the controls open under the row instead.
 
 ## Install with HACS
 
@@ -65,6 +65,7 @@ The shadow root needs four elements, in the plan's own units: `#wrap` around eve
 | `camera` | none | A camera entity, which adds a Camera button to the popup |
 | `rooms` | matched by name | Only if a room isn't matched: plan room id, then the Roborock name, such as `loo: Downstairs WC` |
 | `path` | `true` | `false` hides the path |
+| `path_width` | `1.25` | Thickness of the path's lines in pixels, from 0.25 to 10 |
 | `align` | automatic | Only if the path doesn't line up: `x`, `y`, `scale`, `rotate` |
 | `popup` | none | Extra browser_mod popup options |
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.3.2
+
+- The path is drawn as thin, smooth lines, equally thick on every floorplan. Before, it was a picture that grew with the plan, so it looked heavier on some floors than on others.
+- New option `path_width` sets the thickness in pixels. The default is 1.25.
+
 ## v1.3.1
 
 - The path lines up again when a room has no name in the Roborock app. Home Assistant leaves such a room out, so the card now works out which one it is from the map.

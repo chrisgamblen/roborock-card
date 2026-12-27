@@ -7,7 +7,7 @@
  * Everything is found from the vacuum's own device in Home Assistant, so a robot or dock
  * without a feature simply doesn't show it.
  */
-const RB_VERSION = "1.3.1";
+const RB_VERSION = "1.3.2";
 const RB_ARM = 5000;       // how long a quick clean waits for the second tap
 const RB_HOLD = 5000;      // how long an accepted button stays lit when nothing reports back
 // browser_mod fills the screen at these sizes, but its wide style would keep the width below and leave a gap on the right
@@ -303,8 +303,8 @@ class RoborockCard extends RbButtons(HTMLElement) {
   // A floorplan card that holds this one calls this each time it has drawn its plan. The robot then shows on that plan.
   onFloorplan(root, plan) {
     if (!this._layer) { this._layer = document.createElement("roborock-layer"); this._layer.onOpen = () => this._open(); }
-    const { entity, plan: url, rooms, align, path } = this._cfg;
-    this._layer.setConfig({ entity, plan: url, rooms, align, path }); this._layer.mount(root, plan); if (this._hass) this._layer.hass = this._hass;
+    const { entity, plan: url, rooms, align, path, path_width } = this._cfg;
+    this._layer.setConfig({ entity, plan: url, rooms, align, path, path_width }); this._layer.mount(root, plan); if (this._hass) this._layer.hass = this._hass;
     if (this._R) this._buttons(); this._tell();
   }
   _tell() { this._layer?.show(!!this._view, this._sel); }
@@ -485,16 +485,55 @@ function rbCover(plan, pts) {
   for (const [x, y] of pts) { const k = key(x, y), id = cell.get(k); if (id != null) { cell.delete(k); hit[id] = (hit[id] || 0) + 1; } }
   return Object.fromEntries(Object.keys(all).map((id) => [id, (hit[id] || 0) / all[id]]));
 }
-function rbTrail(href, w, h, t, id) {
-  const im = `<image href="${href}" width="${w}" height="${h}" transform="matrix(${t.slice(0, 6).join(" ")})"/>`; if (!t.k) return im;
-  const { ax, p } = t.k, cut = [-1e4, ...p.map((q) => q[0]), 1e4]; let o = "";
-  for (let i = 0; i < cut.length - 1; i++) {
-    const a = cut[i], b = cut[i + 1], A = a + (i ? p[i - 1][1] : p[0][1]), B = b + (p[i] || p[i - 1])[1], s = (B - A) / (b - a), m = A - s * a, c = [`-10000`, a - 0.2, 20000, b - a + 0.4];
-    const [x, y, W, H] = ax ? c : [c[1], c[0], c[3], c[2]];
-    o += `<clipPath id="${id}${i}"><rect x="${x}" y="${y}" width="${W}" height="${H}"/></clipPath><g transform="matrix(${ax ? `1 0 0 ${s} 0 ${m}` : `${s} 0 0 1 ${m} 0`})"><g clip-path="url(#${id}${i})">${im}</g></g>`;
+// The path as lines. Roborock paints it one square of its map wide, about 5 cm, so its thickness on screen would follow each plan's size.
+// Here it is thinned to its middle, followed from end to end and smoothed. px holds the path's pixels, as y * w + x
+function rbTrace(px, w, h) {
+  const on = new Uint8Array(w * h); let live = px.filter((j) => { const x = j % w, y = (j - x) / w; return x > 0 && y > 0 && x < w - 1 && y < h - 1; });
+  for (const j of live) on[j] = 1;
+  const N = [-w, -w + 1, 1, w + 1, w, w - 1, -1, -w - 1]; // clockwise from the top
+  // how wide it was painted: the most common run of pixels
+  const runs = new Map(); for (const j of live) if (!on[j - 1]) { let n = 1; while (on[j + n]) n++; runs.set(n, (runs.get(n) || 0) + 1); }
+  const wide = Math.max(1, [...runs].sort((a, b) => b[1] - a[1])[0]?.[0] || 1);
+  // Zhang and Suen's thinning
+  for (let go = true; go;) {
+    go = false;
+    for (const k of [0, 1]) {
+      const cut = live.filter((j) => {
+        let n = 0, turns = 0; for (let i = 0; i < 8; i++) { const v = on[j + N[i]]; n += v; if (!v && on[j + N[(i + 1) % 8]]) turns++; }
+        if (n < 2 || n > 6 || turns !== 1) return false;
+        const T = on[j + N[0]], R = on[j + N[2]], B = on[j + N[4]], L = on[j + N[6]];
+        return k ? !(T && R && L) && !(T && B && L) : !(T && R && B) && !(R && B && L);
+      });
+      if (cut.length) { go = true; for (const j of cut) on[j] = 0; live = live.filter((j) => on[j]); }
+    }
   }
-  return o;
+  // what each point joins on to: a corner is left out where two straight steps already make it
+  const next = (j) => N.filter((d, i) => on[j + d] && !(i % 2 && (on[j + N[i - 1]] || on[j + N[(i + 1) % 8]]))).map((d) => j + d);
+  const to = new Map(live.map((j) => [j, next(j)])), used = new Set(), link = (a, b) => (a < b ? a * 1e8 + b : b * 1e8 + a), lines = [];
+  const walk = (a, b) => { const l = [a]; for (;;) { used.add(link(a, b)); l.push(b); const o = to.get(b); if (o.length !== 2) break; const c = o[0] === a ? o[1] : o[0]; if (used.has(link(b, c))) break; a = b; b = c; } return l; };
+  for (const [j, o] of to) if (o.length !== 2) for (const q of o) if (!used.has(link(j, q))) lines.push(walk(j, q));
+  for (const [j, o] of to) for (const q of o) if (!used.has(link(j, q))) lines.push(walk(j, q)); // closed loops
+  const out = [];
+  for (const l of lines) {
+    const ends = [to.get(l[0]).length, to.get(l[l.length - 1]).length];
+    if (l.length < wide * 1.5 && ends.includes(1) && Math.max(...ends) > 2) continue; // a stub left by the thinning
+    let p = l.map((j) => [(j % w) + 0.5, Math.floor(j / w) + 0.5]); const n = p.length, m = wide * 1.25, sum = [[0, 0]];
+    for (let k = 0; k < 2; k++) { // the steps of the map's squares, evened out. Its ends stay where they are
+      sum.length = 1; for (const [x, y] of p) { const q = sum[sum.length - 1]; sum.push([q[0] + x, q[1] + y]); }
+      p = p.map((_, i) => { const e = Math.min(Math.round(m), i, n - 1 - i), a = sum[i - e], b = sum[i + e + 1], c = 2 * e + 1; return [(b[0] - a[0]) / c, (b[1] - a[1]) / c]; });
+    }
+    // points that add nothing go
+    const keep = new Uint8Array(n), todo = [[0, n - 1]]; keep[0] = keep[n - 1] = 1;
+    while (todo.length) {
+      const [a, b] = todo.pop(), [x, y] = p[a], dx = p[b][0] - x, dy = p[b][1] - y, len = Math.hypot(dx, dy); let far = 0.4, at = 0;
+      for (let i = a + 1; i < b; i++) { const d = len < 1e-6 ? Math.hypot(p[i][0] - x, p[i][1] - y) : Math.abs(dx * (p[i][1] - y) - dy * (p[i][0] - x)) / len; if (d > far) { far = d; at = i; } }
+      if (at) { keep[at] = 1; todo.push([a, at], [at, b]); }
+    }
+    out.push(p.filter((_, i) => keep[i]));
+  }
+  return out;
 }
+const rbTrail = (lines, t, c) => (lines?.length ? `<path class="way" d="${lines.map((l) => "M" + l.map(([x, y]) => rbPut(t, x, y).map((v) => v.toFixed(1)).join(" ")).join("L")).join("")}" fill="none" stroke="var(--p)" stroke-width="${Math.min(10, Math.max(0.25, +c.path_width || 1.25))}" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>` : "");
 // A robot can "see" floor behind a solid wall, from a reflection or a window, and add it to the room next to it.
 // So where a wall cuts a piece off the rest of its room, and the robot has only ever driven in the rest, that piece is left out.
 function rbGhost(px, w, h, step) {
@@ -699,7 +738,7 @@ const RbTrack = (Base) => class extends Base {
     const eid = R.mapImage, st = eid && this._hass.states[eid];
     if (!this._plan || !st || rbBad(st) || this._cfg.path === false || !st.attributes.entity_picture) return;
     const key = `${eid}|${st.state}`; if (this._mapAt === key || this._mapBusy) return;
-    const col = getComputedStyle(this).getPropertyValue("--primary-color").trim() || "#22d3ee", ck = `${eid}|${this._key}|${col}`, seen = RB_SEEN.get(ck);
+    const ck = `${eid}|${this._key}`, seen = RB_SEEN.get(ck);
     if (seen && !this._mapAt && seen.all === JSON.stringify(this._all)) { this._show(seen); if (seen.key === key) { this._mapAt = key; return; } } // opened before: start from what it showed then
     this._mapBusy = true; this._mapAt = key;
     try {
@@ -720,17 +759,13 @@ const RbTrack = (Base) => class extends Base {
         if (f) { t = f.t; RB_FIT.set(fk, f); this._byPlace(d, f, eid); }
       }
       if (!t || !this.isConnected) { this._noMap(); this._bot = null; this._cover = null; this._ticks(); return; }
-      cx.fillStyle = "#000"; cx.fillStyle = col; cx.fillRect(0, 0, 1, 1); const [r, g, b] = cx.getImageData(0, 0, 1, 1).data;
-      const way = []; let n = 0, bx = 0, by = 0, any = false, m = 0, cx0 = 0, cy0 = 0;
+      const way = [], px = []; let n = 0, bx = 0, by = 0, m = 0, cx0 = 0, cy0 = 0;
       for (let i = 0; i < d.length; i += 4) {
         if (rbNear(d, i, 255, 255, 255, 2) && d[i + 3] > 200) { n++; bx += (i / 4) % w; by += Math.floor(i / 4 / w); }
         else if (d[i + 3] > 100 && RB_DOCK_RGB.has((d[i] << 16) | (d[i + 1] << 8) | d[i + 2])) { m++; cx0 += (i / 4) % w; cy0 += Math.floor(i / 4 / w); } // the dock
-        const on = d[i + 3] > 200 && rbNear(d, i, 147, 194, 238, 2); any = any || on; if (on) way.push(rbPut(t, (i / 4) % w, Math.floor(i / 4 / w)));
-        d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = on ? 255 : 0;
+        const on = d[i + 3] > 200 && rbNear(d, i, 147, 194, 238, 2); if (on) { px.push(i / 4); way.push(rbPut(t, (i / 4) % w, Math.floor(i / 4 / w))); }
       }
-      cx.putImageData(im, 0, 0);
-      const blob = await new Promise((ok) => cv.toBlob(ok)); if (!this.isConnected) return;
-      const now = { key, blob: any ? blob : null, w, h, t, bot: n > 30 ? rbPut(t, bx / n, by / n) : null, dock: m > 30 ? rbPut(t, cx0 / m, cy0 / m) : null, cover: rbCover(this._plan, way), on: this._on, extra: this._extra, all: JSON.stringify(this._all) };
+      const now = { key, lines: rbTrace(px, w, h), t, bot: n > 30 ? rbPut(t, bx / n, by / n) : null, dock: m > 30 ? rbPut(t, cx0 / m, cy0 / m) : null, cover: rbCover(this._plan, way), on: this._on, extra: this._extra, all: JSON.stringify(this._all) };
       RB_SEEN.set(ck, now); this._show(now);
     } catch { this._mapAt = null; setTimeout(() => { if (this.isConnected) this._update(true); }, 30000); } finally {
       this._mapBusy = false;
@@ -795,7 +830,7 @@ class RoborockPanel extends RbTrack(RbButtons(HTMLElement)) {
     this._ro = new ResizeObserver(() => { if (this._R && this._plan && this._fs !== this._size()) this._drawPlan(); }); this._ro.observe(this._el.pic);
     this._load(); this._update(true);
   }
-  disconnectedCallback() { window.removeEventListener("roborock-sent", this._onSent); this._ro?.disconnect(); if (this._href) { URL.revokeObjectURL(this._href); this._href = null; this._mapAt = null; } }
+  disconnectedCallback() { window.removeEventListener("roborock-sent", this._onSent); this._ro?.disconnect(); }
 
   _build() {
     this.attachShadow({ mode: "open" }).innerHTML = `<style>${RB_CSS}
@@ -882,10 +917,9 @@ class RoborockPanel extends RbTrack(RbButtons(HTMLElement)) {
   _loading(on) { this._el.load.hidden = !on; }
   _noMap() { rbSet(this._el.trail, ""); }
   _show(m) {
-    const E = this._el, old = this._href, fade = !E.trail.firstChild; this._href = m.blob && URL.createObjectURL(m.blob);
+    const E = this._el, fade = !E.trail.firstChild;
     if (fade) { E.trail.style.transition = "none"; E.trail.style.opacity = 0; E.trail.getBoundingClientRect(); E.trail.style.transition = ""; } // the path fades in
-    rbSet(E.trail, m.blob ? rbTrail(this._href, m.w, m.h, m.t, "rbk") : "");
-    if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
+    rbSet(E.trail, rbTrail(m.lines, m.t, this._cfg));
     this._bot = m.bot; this._dock = m.dock; this._cover = m.cover; this._on = m.on; this._extra = m.extra; this._ticks();
     this._drawPlan(); E.trail.style.opacity = this._R.out ? 0.9 : this._sel.length ? 0 : 0.35;
   }
@@ -1025,7 +1059,6 @@ class RoborockLayer extends RbTrack(HTMLElement) {
   }
   disconnectedCallback() {
     window.removeEventListener("roborock-sent", this._onSent); this._ro?.disconnect();
-    if (this._href) { URL.revokeObjectURL(this._href); this._href = null; } this._mapAt = null;
   }
   // root: the floorplan's shadow root, plan: what it has drawn
   mount(root, plan) {
@@ -1038,7 +1071,7 @@ class RoborockLayer extends RbTrack(HTMLElement) {
     root.append(st); lights.before(under); ov.before(mid); ov.after(top);
     this._parts = [st, under, mid, top]; this._wrap = wrap; this._svg = svg; this._at = plan;
     const q = (e, c) => e.querySelector(c); this._el = { floor: q(under, ".fl"), glow: q(under, ".gl"), dim: q(mid, ".dim"), trail: q(mid, ".trail"), ticks: q(top, ".ticks"), dock: q(top, ".dk"), dot: q(top, ".bt") };
-    this._href = null; this._mapAt = null;
+    this._mapAt = null;
     const fit = () => { for (const s of [mid, top]) for (const a of ["width", "height", "viewBox"]) if (s.getAttribute(a) !== svg.getAttribute(a)) s.setAttribute(a, svg.getAttribute(a) || ""); this._drawPlan(); };
     top.addEventListener("click", (e) => { if (e.target.closest(".tap")) this.onOpen?.(); });
     top.addEventListener("keydown", (e) => { if (e.target.closest(".bot") && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); this.onOpen?.(); } });
@@ -1062,8 +1095,7 @@ class RoborockLayer extends RbTrack(HTMLElement) {
     if (this._plan && (R.out || this._view || !this._known)) this._map(R);
   }
   _show(m) {
-    const E = this._el, old = this._href; this._href = m.blob && URL.createObjectURL(m.blob);
-    rbSet(E.trail, m.blob ? rbTrail(this._href, m.w, m.h, m.t, "rbv-k") : ""); if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
+    rbSet(this._el.trail, rbTrail(m.lines, m.t, this._cfg));
     this._bot = m.bot; this._dock = m.dock; this._cover = m.cover; this._on = m.on; this._extra = m.extra; this._ticks(); this._drawPlan();
   }
   _drawPlan() {
@@ -1076,7 +1108,7 @@ class RoborockLayer extends RbTrack(HTMLElement) {
     if (this._drawn !== P || !E.floor.firstChild) { this._drawn = P; E.floor.innerHTML = P.rooms.map((r) => `<polygon class="f" points="${r.pts.map((q) => q.join()).join(" ")}"/>`).join(""); }
     P.rooms.forEach((r, i) => E.floor.children[i].setAttribute("class", `f ${cls(r.id)}`));
     const done = view ? P.rooms.filter((r) => (free || this._on[r.id]?.length) && did(r.id)) : [];
-    rbSet(E.dim, done.map((r) => `<polygon points="${r.pts.map((q) => q.join()).join(" ")}" fill="#777"/>`).join(""));
+    rbSet(E.dim, done.map((r) => `<polygon points="${r.pts.map((q) => q.join()).join(" ")}" fill="#a0a0a0"/>`).join(""));
     const k = fs / 24; rbSet(E.ticks, done.map((r) => { const [x, y] = r.label || rbCentre(r.pts); return `<path class="tick" stroke-width="${(3 * k).toFixed(2)}" d="M${(x - 9 * k).toFixed(1)} ${(y - 34 * k).toFixed(1)}l${6 * k} ${6 * k} ${12 * k} ${-13 * k}"/>`; }).join(""));
     E.trail.style.opacity = view && R.phase !== "starting" && !(free && this._sel.length) ? 0.85 : 0; // starting: the picture is still the last clean's
 
