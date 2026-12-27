@@ -7,7 +7,7 @@
  * Everything is found from the vacuum's own device in Home Assistant, so a robot or dock
  * without a feature simply doesn't show it.
  */
-const RB_VERSION = "1.3.3";
+const RB_VERSION = "1.3.4";
 const RB_ARM = 5000;       // how long a quick clean waits for the second tap
 const RB_HOLD = 5000;      // how long an accepted button stays lit when nothing reports back
 // browser_mod fills the screen at these sizes, but its wide style would keep the width below and leave a gap on the right
@@ -199,9 +199,17 @@ class RbRobot {
     const im = this.ix.images || [], sel = this.s("select.selected_map")?.state, end = sel && rbNorm(sel).replace(/ /g, "_");
     return (end && im.find((e) => e.endsWith("_" + end))) || (im.length === 1 ? im[0] : null);
   }
+  // The robot can list a room under a number that its own map doesn't use. A clean needs the number on the map, which is found when the
+  // map is lined up with the plan, and kept with the list of rooms it was found for: { list, to: { "listed number": number on the map } }
+  numbers(add) {
+    const k = `rb-seg-${this.id}|${this.s("select.selected_map")?.state || ""}`;
+    if (add) { try { localStorage.setItem(k, JSON.stringify(add)); } catch {} return add; }
+    try { return JSON.parse(localStorage.getItem(k)); } catch { return null; }
+  }
   start(ids, twice, all) {
+    const to = this.numbers()?.to || {}, real = (l) => [...new Set(l.map((i) => to[i] ?? i))];
     const repeat = twice ? 2 : 1, at = Date.now();
-    const go = !ids.length && !twice ? this.call("vacuum", "start", {}) : this.call("vacuum", "send_command", { command: "app_segment_clean", params: [{ segments: ids.length ? ids : all.map((r) => r.id), repeat }] });
+    const go = !ids.length && !twice ? this.call("vacuum", "start", {}) : this.call("vacuum", "send_command", { command: "app_segment_clean", params: [{ segments: real(ids.length ? ids : all.map((r) => r.id)), repeat }] });
     return go.then(() => { try { localStorage.setItem(`rb-job-${this.id}`, JSON.stringify({ at, ids })); } catch {} this.sent("clean"); });
   }
   // rooms this browser asked for, if the clean under way is that one
@@ -703,6 +711,16 @@ const RbTrack = (Base) => class extends Base {
     if (add) { Object.assign(m, add); try { localStorage.setItem(k, JSON.stringify(m)); } catch {} }
     return m;
   }
+  _number(R, f) {
+    const to = {}, big = this._all.every((r) => r.id > 15), listed = new Set(this._all.map((r) => r.id));
+    for (const m of f.more) {
+      const rs = this._on[m.ids[0]] || []; if (rs.length !== 1 || rbRoomKey(rs[0].id) === m.key) continue;
+      // each colour stands for two numbers, 16 apart, and the robot's rooms keep to one half. Two colours are used twice: then it stays unknown
+      const n = []; for (let i = 1; i < 32; i++) if (rbRoomKey(i) === m.key && i > 15 === big && !listed.has(i)) n.push(i);
+      if (n.length === 1) to[rs[0].id] = n[0];
+    }
+    R.numbers({ list: JSON.stringify(this._all), to });
+  }
   _nameOf(id) { const p = Object.entries(this._on || {}).find(([, v]) => v.some((r) => r.id === id)); return p ? rbCap(p[0]) : this._all.find((r) => r.id === id)?.name || ""; }
   _planRoom(name) { return Object.keys(this._on || {}).find((k) => this._on[k].some((r) => r.name === name)); }
   _names(ids) { return rbJoin([...new Set(ids.map((i) => this._nameOf(i)).filter(Boolean))]); }
@@ -757,7 +775,7 @@ const RbTrack = (Base) => class extends Base {
       else {
         f = rbFit(d, w, h, [...groups.values()], this._plan, RB_FIT.get(fk));
         this._fitScore = f?.score ?? null;
-        if (f) { t = f.t; RB_FIT.set(fk, f); this._byPlace(d, f, eid); }
+        if (f) { t = f.t; RB_FIT.set(fk, f); this._byPlace(d, f, eid); this._number(R, f); }
       }
       if (!t || !this.isConnected) { this._noMap(); this._bot = null; this._cover = null; this._ticks(); return; }
       const way = [], px = []; let n = 0, bx = 0, by = 0, m = 0, cx0 = 0, cy0 = 0;
@@ -1092,8 +1110,8 @@ class RoborockLayer extends RbTrack(HTMLElement) {
     this._sig = sig; this._R = R;
     if (this._loaded && this._mapSel !== R.s("select.selected_map")?.state) { this._bot = this._dock = null; this._load(); }
     this._history(R); this._drawPlan();
-    // a parked robot whose dock is known needs no map until its path is asked for
-    if (this._plan && (R.out || this._view || !this._known)) this._map(R);
+    // a parked robot whose dock and rooms are known needs no map until its path is asked for
+    const n = R.numbers(); if (this._plan && (R.out || this._view || !this._known || n?.list !== JSON.stringify(this._all) || Object.keys(n.to).length)) this._map(R);
   }
   _show(m) {
     rbSet(this._el.trail, rbTrail(m.lines, m.t, this._cfg));
@@ -1113,7 +1131,8 @@ class RoborockLayer extends RbTrack(HTMLElement) {
     const k = fs / 24; rbSet(E.ticks, done.map((r) => { const [x, y] = r.label || rbCentre(r.pts); return `<path class="tick" stroke-width="${(3 * k).toFixed(2)}" d="M${(x - 9 * k).toFixed(1)} ${(y - 34 * k).toFixed(1)}l${6 * k} ${6 * k} ${12 * k} ${-13 * k}"/>`; }).join(""));
     E.trail.style.opacity = view && R.phase !== "starting" && !(free && this._sel.length) ? 0.85 : 0; // starting: the picture is still the last clean's
 
-    const { at, known } = this._where(here, fs), { bot, dock } = R.art, r = Math.max(17.5, fs * 0.55), parked = R.home && !!at, back = r * RB_ART.back[dock]; this._known = known;
+    // true to scale, but no larger than 1.8% of the card on each side, so it looks the same size on a small floor that is drawn larger
+    const { at, known } = this._where(here, fs), { bot, dock } = R.art, r = Math.max(Math.min(17.5, (this._wrap.parentNode?.clientWidth || this.getRootNode().host?.clientWidth || 1e4) * 0.0015 * fs), fs * 0.55), parked = R.home && !!at, back = r * RB_ART.back[dock]; this._known = known;
     const spot = known || (!parked && this._dock && { at: this._dock });
     if (spot && !parked) { const q = this._stand(spot.at, back, spot.tilt); this._put(E.dock, q.at, RB_ART.plan(bot, dock, false), "off", r, q.tilt); } else { rbSet(E.dock, ""); E.dock.removeAttribute("class"); }
     if (!at || R.phase === "offline") { rbSet(E.dot, ""); E.dot.removeAttribute("class"); rbSet(E.glow, ""); return; }

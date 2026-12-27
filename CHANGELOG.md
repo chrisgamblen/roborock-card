@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.3.4
+
+- Picking a room cleans it even when the robot lists it under a different number than its map does. Before, the robot set off and went straight back to its dock.
+- On a floorplan card, the robot and dock are the same size on every floor. They were larger on a small floor, which is drawn at a larger scale.
+
 ## v1.3.3
 
 - The path also lines up when the Roborock app lists a room under a different number than its map does, which can happen after merging or renaming rooms.
