@@ -7,7 +7,7 @@
  * Everything is found from the vacuum's own device in Home Assistant, so a robot or dock
  * without a feature simply doesn't show it.
  */
-const RB_VERSION = "1.3.4";
+const RB_VERSION = "1.3.5";
 const RB_ARM = 5000;       // how long a quick clean waits for the second tap
 const RB_HOLD = 5000;      // how long an accepted button stays lit when nothing reports back
 // browser_mod fills the screen at these sizes, but its wide style would keep the width below and leave a gap on the right
@@ -73,6 +73,41 @@ const rbCap = (s) => (s ? s[0].toUpperCase() + s.slice(1).replace(/_/g, " ") : "
 const rbJoin = (a) => (a.length > 2 ? `${a.length} rooms` : a.join(" and "));
 const rbBad = (s) => !s || s.state === "unavailable" || s.state === "unknown";
 const rbSet = (el, html) => { if (el._h !== html) { el._h = html; el.innerHTML = html; return true; } return false; };
+// Brings what is on screen in line with new HTML, and keeps every element that is still in it, so a button can glide to its new size
+function rbMorph(a, b) {
+  const key = (n) => n.dataset?.a, old = [...a.childNodes], keep = new Map();
+  for (const n of b.childNodes) {
+    const k = key(n), i = old.findIndex((m) => m.nodeName === n.nodeName && key(m) === k);
+    if (i >= 0) keep.set(n, old.splice(i, 1)[0]);
+  }
+  for (const m of old) m.remove();
+  let at = a.firstChild;
+  for (const n of [...b.childNodes]) {
+    let m = keep.get(n);
+    if (!m) { a.insertBefore(n, at); continue; }
+    if (m === at) at = at.nextSibling; else a.insertBefore(m, at);
+    if (m.nodeType !== 1) { if (m.data !== n.data) m.data = n.data; continue; }
+    if (m.localName === "svg" || m.localName === "ha-icon") { if (m.localName === "svg" ? m.outerHTML !== n.outerHTML : m.getAttribute("icon") !== n.getAttribute("icon")) m.replaceWith(n); continue; }
+    if (m.classList.contains("btn")) for (const c of ["lit", "no"]) if (m.classList.contains(c)) n.classList.add(c); // a press that is still being shown
+    for (const { name } of [...m.attributes]) if (!n.hasAttribute(name)) m.removeAttribute(name);
+    for (const { name, value } of n.attributes) if (m.getAttribute(name) !== value) m.setAttribute(name, value);
+    rbMorph(m, n);
+  }
+}
+const RB_GLIDE = { duration: 200, easing: "cubic-bezier(.2,.7,.3,1)" }; // every change of size
+const rbStill = () => matchMedia("(prefers-reduced-motion:reduce)").matches;
+// the same for buttons: one whose words change glides to its new width
+function rbPatch(el, html) {
+  if (el._h === html) return;
+  el._h = html; if (!el.firstChild) { el.innerHTML = html; return; }
+  const was = [...el.querySelectorAll(".btn.w:not(.go)")].filter((b) => !b.closest(".eq")).map((b) => [b, b.offsetWidth, b.textContent]);
+  const t = document.createElement("template"); t.innerHTML = html; rbMorph(el, t.content);
+  for (const [b, from, text] of was) {
+    if (!b.isConnected || b.textContent === text) continue;
+    b._glide?.cancel(); const to = b.offsetWidth;
+    if (from && to && from !== to && !rbStill()) b._glide = b.animate([{ width: `${from}px`, overflow: "hidden" }, { width: `${to}px`, overflow: "hidden" }], RB_GLIDE);
+  }
+}
 const rbNorm = (s) => String(s).toLowerCase().replace(/['’]s\b/g, "").replace(/[^a-z0-9]+/g, " ").trim();
 // other names people give a room, for matching the robot's rooms to the plan's
 const RB_ALIAS = { loo: ["toilet", "wc", "cloakroom"], living: ["lounge", "sitting"], hall: ["hallway", "corridor"], master: ["main bedroom"], utility: ["laundry"], playroom: ["play room"], ensuite: ["en suite"], porch: ["entrance", "entry", "vestibule"], landing: ["hall", "hallway"], guest: ["spare"] };
@@ -193,8 +228,13 @@ class RbRobot {
     const maps = await m.p, sel = this.s("select.selected_map")?.state;
     if (!maps.length) m.bad = true;
     const cur = maps.find((x) => (x.name || `Map ${x.flag}`) === sel) || (maps.length === 1 ? maps[0] : null);
-    return cur ? Object.entries(cur.rooms || {}).map(([id, name]) => ({ id: +id, name })) : [];
+    const rooms = cur ? Object.entries(cur.rooms || {}).map(([id, name]) => ({ id: +id, name })) : [];
+    if (rooms.length) try { localStorage.setItem(this._roomKey, JSON.stringify(rooms)); } catch {}
+    return rooms;
   }
+  // the rooms from last time, so a card can open at its full size
+  get _roomKey() { return `rb-rooms-${this.id}|${this.s("select.selected_map")?.state || ""}`; }
+  get lastRooms() { try { return JSON.parse(localStorage.getItem(this._roomKey)); } catch { return null; } }
   get mapImage() {
     const im = this.ix.images || [], sel = this.s("select.selected_map")?.state, end = sel && rbNorm(sel).replace(/ /g, "_");
     return (end && im.find((e) => e.endsWith("_" + end))) || (im.length === 1 ? im[0] : null);
@@ -228,11 +268,12 @@ const RB_CSS = `
   *{box-sizing:border-box}[hidden]{display:none!important}svg{display:block}em{font-style:normal;color:var(--w)}
   button{font:inherit;color:inherit;margin:0;cursor:pointer;touch-action:manipulation}button:disabled{opacity:.4;cursor:default}
   button:focus-visible,.top:focus-visible{outline:2px solid var(--p);outline-offset:2px}
-  .btn{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:8px;height:34px;min-width:34px;padding:0;flex:none;border-radius:10px;border:1px solid var(--l);background:color-mix(in srgb,var(--t) 5%,transparent);font-size:12px;white-space:nowrap;transition:background .4s,border-color .4s,color .4s}
-  .btn::after{content:"";position:absolute;inset:-6px -4px}.btn.w{padding:0 12px}.btn svg{width:15px;height:15px;flex:none}ha-icon{display:inline-flex;flex:none;width:15px;height:15px;--mdc-icon-size:15px}
-  .btn.on,.btn.lit{color:var(--p);border-color:color-mix(in srgb,var(--p) 55%,transparent);background:color-mix(in srgb,var(--p) 12%,transparent);transition-duration:.08s}
-  .btn.no{color:var(--e);border-color:color-mix(in srgb,var(--e) 55%,transparent);background:color-mix(in srgb,var(--e) 12%,transparent);transition-duration:.08s}
-  .btn.q{border:0;background:none;color:var(--m)}.btn.q svg{width:18px;height:18px}
+  .btn{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:8px;height:34px;min-width:34px;padding:0;flex:none;border-radius:10px;border:1px solid var(--l);background:color-mix(in srgb,var(--t) 5%,transparent);font-size:12px;white-space:nowrap;--c:var(--p)}
+  .btn::after{content:"";position:absolute;inset:-6px -4px}
+  .btn::before{content:"";position:absolute;inset:-1px;border-radius:inherit;border:1px solid color-mix(in srgb,var(--c) 55%,transparent);background:color-mix(in srgb,var(--c) 12%,transparent);opacity:0;pointer-events:none;transition:opacity .4s}.btn.lit::before,.btn.no::before{opacity:1;transition-duration:.08s}.btn.no{--c:var(--e)}
+  .btn.w{padding:0 12px}.btn svg{width:15px;height:15px;flex:none}ha-icon{display:inline-flex;flex:none;width:15px;height:15px;--mdc-icon-size:15px}
+  .btn.on{border-color:color-mix(in srgb,var(--p) 55%,transparent);background:color-mix(in srgb,var(--p) 12%,transparent)}
+  .btn.q{border:0;background:none;color:var(--m)}.btn.q svg{width:20px;height:20px}
   .top{display:flex;align-items:center;gap:10px;cursor:pointer}
   .bot{position:relative;display:block;width:38px;height:38px;flex:none;color:var(--m)}.bot svg{position:relative;width:100%;height:100%}.bot.busy{color:var(--p)}.bot.bad{color:var(--w)}.bot.home{color:var(--g)}
   .bot.home::before{content:"";position:absolute;inset:-9px;border-radius:50%;pointer-events:none;opacity:.38;background:radial-gradient(closest-side,color-mix(in srgb,var(--g) 60%,transparent),transparent)}
@@ -243,7 +284,7 @@ const RB_CSS = `
   .tx span{font-size:var(--card-secondary-font-size,12px);line-height:var(--card-secondary-line-height,18px);color:var(--m);font-variant-numeric:tabular-nums}
   .mq{display:inline-block;font-style:normal}.scroll{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 16px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 16px),transparent)}.tx .scroll{text-overflow:clip}.scroll>.mq{animation:rb-mq var(--dt) ease-in-out infinite}
   @keyframes rb-mq{0%,20%{transform:none}50%,70%{transform:translateX(var(--d))}100%{transform:none}}
-  @media(prefers-reduced-motion:reduce){.scroll>.mq{animation:none}.scroll{-webkit-mask-image:none;mask-image:none}.btn,.bar i{transition:none}}
+  @media(prefers-reduced-motion:reduce){.scroll>.mq{animation:none}.scroll{-webkit-mask-image:none;mask-image:none}.btn::before,.bar i{transition:none}}
   .row{display:flex;gap:8px;align-items:center}.gap{flex:1}
   .bar{height:3px;border-radius:2px;background:color-mix(in srgb,var(--t) 10%,transparent);overflow:hidden}.bar i{display:block;height:100%;background:var(--p);transform-origin:0 50%;transition:transform .4s}
 `;
@@ -277,7 +318,7 @@ const rbLine = (el, html) => { if (rbSet(el, `<i class="mq">${html}</i>`)) reque
 // grow or shrink in 0.2 seconds, never jump
 function rbSmooth(el, change) {
   const h = el.offsetHeight; el._grow?.cancel(); change(); const to = el.offsetHeight;
-  if (h && to && Math.abs(h - to) > 1 && !matchMedia("(prefers-reduced-motion:reduce)").matches) el._grow = el.animate([{ height: `${h}px`, overflow: "hidden" }, { height: `${to}px`, overflow: "hidden" }], { duration: 200, easing: "ease-out" });
+  if (h && to && Math.abs(h - to) > 1 && !rbStill()) el._grow = el.animate([{ height: `${h}px`, overflow: "hidden" }, { height: `${to}px`, overflow: "hidden" }], RB_GLIDE);
 }
 
 /* ---------- the slim card ---------- */
@@ -292,7 +333,7 @@ class RoborockCard extends RbButtons(HTMLElement) {
   setConfig(c) {
     if (!/^vacuum\./.test(c?.entity || "")) throw new Error("Set `entity` to your Roborock's vacuum entity");
     if (c.show_rooms != null && typeof c.show_rooms !== "boolean" && !Array.isArray(c.show_rooms)) throw new Error("`show_rooms` must be true, false or a list of rooms");
-    this._cfg = c; this._rooms = null; this._sel = []; this._disarm();
+    this._cfg = c; this._rooms = null; this._first = true; this._sel = []; this._disarm();
     if (!this.shadowRoot) this._build();
     this._panel?.remove(); this._panel = null;
     this._update(true);
@@ -320,16 +361,16 @@ class RoborockCard extends RbButtons(HTMLElement) {
   _build() {
     this.attachShadow({ mode: "open" }).innerHTML = `<style>${RB_CSS}
       ha-card{display:block;position:relative;overflow:hidden;transition:none}
-      .in{padding:8px 10px}
+      .in{padding:8px 10px;container-type:inline-size}@container(max-width:280px){.u{display:none}}
       :host([inside]){--g:color-mix(in srgb,var(--success-color,#4caf50) 70%,var(--secondary-text-color))}
       :host([inside]) ha-card{border:0;border-top:1px solid var(--l);border-radius:0;background:none;box-shadow:none;backdrop-filter:none}
-      :host([inside]) .in{padding:10px 16px}:host([inside]) .rooms{padding:0 16px 12px}:host([inside]) .edge{top:0;bottom:auto;height:2px}
-      .rooms{display:flex;gap:8px;width:0;min-width:100%;padding:0 10px 10px;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}.rooms::-webkit-scrollbar{display:none}
+      :host([inside]) .in{padding:10px 16px}:host([inside]) .rooms{padding:6px 16px 12px}:host([inside]) .edge{top:0;bottom:auto;height:2px}
+      .rooms{display:flex;gap:8px;width:0;min-width:100%;margin-top:-6px;padding:6px 10px 10px;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}.rooms::-webkit-scrollbar{display:none}
       .rooms.more{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 26px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 26px),transparent)}
       .edge{position:absolute;left:0;right:0;bottom:0;border-radius:0}
-      .arm,.arm.lit{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 55%,transparent);background:color-mix(in srgb,var(--ok) 12%,transparent)}.arm .f{position:absolute;inset:0;overflow:hidden;border-radius:9px}.arm .f i{position:absolute;left:0;right:0;bottom:0;height:2px;background:var(--ok);transform-origin:0 50%;animation:arm ${RB_ARM}ms linear both}
-      :host{--ok:var(--success-color,#34d399)}.btn.set{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,transparent);background:color-mix(in srgb,var(--ok) 10%,transparent)}.ask.arm{background:color-mix(in srgb,var(--ok) 20%,transparent)}.tx span em.go{color:var(--ok)}
-      @keyframes arm{to{transform:scaleX(0)}}.ask{min-width:86px}
+      .ask{--c:var(--ok)}.arm{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 55%,transparent)}.arm .f{position:absolute;inset:0;overflow:hidden;border-radius:9px}.arm .f i{position:absolute;left:0;right:0;bottom:0;height:2px;background:var(--ok);transform-origin:0 50%;animation:arm ${RB_ARM}ms linear both}
+      :host{--ok:var(--success-color,#34d399)}.btn.set{border-color:color-mix(in srgb,var(--ok) 45%,transparent);background:color-mix(in srgb,var(--ok) 10%,transparent)}.ask.arm{background:color-mix(in srgb,var(--ok) 20%,transparent)}.tx span em.go{color:var(--ok)}
+      @keyframes arm{to{transform:scaleX(0)}}.rooms i{width:84px}.ask{min-width:86px}
       roborock-panel{border-top:1px solid var(--l)}
     </style><ha-card><div class="in"><div class="top" tabindex="0" role="button" aria-label="Open robot controls"><span class="bot"></span><div class="tx"><b></b><span></span></div><div class="row act"></div></div></div><div class="rooms" hidden></div><div class="bar edge" hidden><i></i></div></ha-card>`;
     const $ = (s) => this.shadowRoot.querySelector(s);
@@ -358,7 +399,8 @@ class RoborockCard extends RbButtons(HTMLElement) {
     const nm = this._cfg.name || R.name; rbLine(E.name, rbEsc(nm));
     this._line();
     const [art, look] = R.icon(); rbSet(E.bot, art); E.bot.className = `bot ${look}`;
-    this._buttons();
+    if (this._cfg.show_rooms) this._rooms ??= R.lastRooms;
+    this._buttons(); this._first = false;
     const pc = R.progress; E.edge.hidden = pc == null; if (pc != null) E.fill.style.transform = `scaleX(${Math.min(100, pc) / 100})`;
     if (this._cfg.show_rooms && !R.offline) this._loadRooms();
   }
@@ -367,27 +409,33 @@ class RoborockCard extends RbButtons(HTMLElement) {
     const fill = '<span class="f"><i></i></span>', asked = this._armed?.key, dock = rbBtn("dock", "", RB_IC.home, "Back to dock");
     let h = "";
     const n = this._sel.length, view = this._layer && p !== "offline" ? rbBtn("view", this._view ? "on" : "", rbMdi("map-marker-path"), this._view ? "Hide the path" : "Show the path") : "";
-    if (p === "docked" || p === "idle") h = rbBtn("clean", "w ask" + (asked ? " arm" : n ? " set" : ""), asked ? `${RB_IC.check}Confirm${fill}` : `${RB_IC.play}Clean${n ? ` ${n}` : ""}`) + (p === "idle" ? dock : "");
+    if (p === "docked" || p === "idle") h = rbBtn("clean", "w ask" + (asked ? " arm" : n ? " set" : ""), asked ? `${RB_IC.check}Confirm${fill}` : `${RB_IC.play}<span>Clean${n ? ` ${n}<span class="u"> room${n > 1 ? "s" : ""}</span>` : ""}</span>`) + (p === "idle" ? dock : "");
     else if (p === "cleaning" || p === "starting") h = rbBtn("pause", "on", RB_IC.pause, "Pause") + dock;
-    else if (p === "returning") h = rbBtn("pause", "", RB_IC.pause, "Stop here");
-    else if (p !== "offline") h = (p === "error" ? rbBtn("find", "", RB_IC.find, "Find it") : "") + rbBtn("resume", "", RB_IC.play, "Carry on") + dock;
-    this._focusKeep(() => rbSet(E.act, view + h)); E.act.querySelector("[data-a=view]")?.setAttribute("aria-pressed", String(!!this._view));
+    else if (p === "returning") h = rbBtn("pause", "", RB_IC.pause, "Pause") + rbBtn("dock", "on", RB_IC.home, "Going back to the dock");
+    else if (p !== "offline") h = (p === "error" ? rbBtn("find", "", RB_IC.find, "Find it") : "") + rbBtn("resume", "", RB_IC.play, "Resume") + dock;
+    this._focusKeep(() => rbPatch(E.act, h + view)); E.act.querySelector("[data-a=view]")?.setAttribute("aria-pressed", String(!!this._view));
     const list = (this._rooms || []).filter((r) => this._cfg.show_rooms === true || (this._cfg.show_rooms || []).some((n) => rbNorm(r.name).includes(rbNorm(n))));
-    const show = !!(this._cfg.show_rooms && list.length && (p === "docked" || p === "idle"));
-    if (E.rooms.hidden === show) rbSmooth(E.card, () => { E.rooms.hidden = !show; });
-    this._focusKeep(() => rbSet(E.rooms, list.map((r) => rbBtn(`room:${r.id}`, "w" + (this._sel.includes(r.id) ? " on" : ""), rbRoomIcon(r.name) + rbEsc(r.name))).join("")));
+    const wait = this._cfg.show_rooms && !this._rooms; // before the first list ever arrives, the row holds its place
+    const show = !!(this._cfg.show_rooms && (wait || list.length) && (p === "docked" || p === "idle"));
+    if (E.rooms.hidden === show) { if (this._first) E.rooms.hidden = !show; else rbSmooth(E.card, () => { E.rooms.hidden = !show; }); }
+    this._focusKeep(() => rbPatch(E.rooms, wait ? '<i class="btn"></i>'.repeat(3) : list.map((r) => rbBtn(`room:${r.id}`, "w" + (this._sel.includes(r.id) ? " on" : ""), rbRoomIcon(r.name) + rbEsc(r.name))).join("")));
     E.rooms.querySelectorAll("[data-a]").forEach((b) => b.setAttribute("aria-pressed", String(this._sel.includes(+b.dataset.a.slice(5)))));
     this._fade();
   }
   async _loadRooms() {
     const sel = this._R.s("select.selected_map")?.state;
     if (this._rooms?.length && this._roomsFor === sel) return;
-    const r = await this._R.rooms(); if (this._roomsFor !== undefined && this._roomsFor !== sel) { this._sel = []; this._tell(); } this._roomsFor = sel; this._rooms = r; this._buttons();
+    let r = await this._R.rooms(); if (!r.length && this._rooms?.length && [undefined, sel].includes(this._roomsFor)) r = this._rooms; // no answer: the rooms from last time will do
+    if (this._roomsFor !== undefined && this._roomsFor !== sel) { this._sel = []; this._tell(); } this._roomsFor = sel; this._keepPicks(this._rooms, r); this._rooms = r; this._line(); this._buttons();
+  }
+  _keepPicks(was, now) {
+    const keep = this._sel.filter((id) => now.some((r) => r.id === id && r.name === was?.find((x) => x.id === id)?.name));
+    if (keep.length !== this._sel.length) { this._sel = keep; this._disarm(); this._tell(); }
   }
   // the line under the name says what a second tap will do
   _line() {
-    const names = rbJoin(this._sel.map((id) => this._rooms?.find((r) => r.id === id)?.name).filter(Boolean));
-    rbLine(this._el.sub, this._armed ? `<em class="go">Tap again to clean ${rbEsc(names || "the whole floor")}</em>` : names ? `${rbEsc(names)} picked` : this._R.statusHtml());
+    const list = this._sel.map((id) => this._rooms?.find((r) => r.id === id)?.name).filter(Boolean), names = rbJoin(list);
+    rbLine(this._el.sub, this._armed ? `<em class="go">Tap again to clean ${rbEsc(names || "the whole floor")}</em>` : names ? rbEsc(list.join(", ")) : this._R.statusHtml());
   }
   // Clean needs a second tap before its line runs out. Without one, nothing is sent and the picked rooms stay picked.
   _disarm() { clearTimeout(this._armT); this._armed = null; }
@@ -679,16 +727,23 @@ function rbLineUp(px, w, h, groups, plan, prev) {
 
 /* ---------- the robot on a plan: its rooms, map, path and dock. The popup and the floorplan layer both use this ---------- */
 
+// a finished room looks the same on both plans: tinted, with a tick above its name and a dimmer path
+const rbDim = (rooms) => rooms.map((r) => `<polygon points="${r.pts.map((q) => q.join()).join(" ")}" fill="#a0a0a0"/>`).join("");
+const rbTicks = (rooms, fs) => { const k = fs / 24; return rooms.map((r) => { const [x, y] = r.label || rbCentre(r.pts); return `<path class="tick" stroke-width="${(3 * k).toFixed(2)}" d="M${(x - 9 * k).toFixed(1)} ${(y - 34 * k).toFixed(1)}l${6 * k} ${6 * k} ${12 * k} ${-13 * k}"/>`; }).join(""); };
+
 const RbTrack = (Base) => class extends Base {
   _wantLook() { return true; }
   async _load() {
     if (!this._hass || !this._cfg || !this.isConnected) return;
     const run = (this._run = (this._run || 0) + 1), R = new RbRobot(this._hass, this._cfg.entity), url = this._cfg.plan;
     this._mapSel = R.s("select.selected_map")?.state;
+    if (!this._loaded) this._all = R.lastRooms || [];
     const slow = setTimeout(() => { if (run === this._run && !this._loaded) this._loading(true); }, 500);
     const [plan, rooms] = await Promise.all([url ? rbPlan(url) : null, R.rooms()]);
     clearTimeout(slow); if (run !== this._run) return;
-    this._loading(false); this._all = rooms; this._plan = plan; this._loaded = true;
+    this._loading(false);
+    const was = this._all; this._sel = (this._sel || []).filter((id) => { const o = was?.find((x) => x.id === id); return !o || rooms.some((x) => x.id === id && x.name === o.name); });
+    this._all = rooms; this._plan = plan; this._loaded = true;
     this._match(); this._mapAt = null; if (!this._looked && this._wantLook(R)) { this._looked = true; R.look(); } this._sig = null; this._update(true);
   }
   // which of the robot's rooms each room on the plan stands for
@@ -853,9 +908,9 @@ class RoborockPanel extends RbTrack(RbButtons(HTMLElement)) {
 
   _build() {
     this.attachShadow({ mode: "open" }).innerHTML = `<style>${RB_CSS}
-      :host{container-type:inline-size}
+      :host{container-type:inline-size;font-size:var(--card-primary-font-size,14px)}
       .hd{display:flex;align-items:center;gap:12px;padding:12px 14px;border-bottom:1px solid var(--l)}.hd .tx b{font-size:17px;line-height:22px}
-      .left{padding:14px;display:grid;gap:14px;align-content:start}.two{display:grid;grid-template-columns:minmax(0,1fr)}
+      .left{padding:14px;display:grid;gap:12px;align-content:start}.two{display:grid;grid-template-columns:minmax(0,1fr)}
       .right{border-top:1px solid var(--l)}.sec{border-top:1px solid var(--l);padding:12px 14px;display:grid;gap:12px}.right>div:first-child .sec:first-child{border-top:0}
       .pic{position:relative;height:300px;border-radius:12px;background:color-mix(in srgb,var(--t) 3%,transparent);overflow:hidden}.pic>svg{width:100%;height:100%;padding:6px}
       @container(min-width:660px){.two{grid-template-columns:minmax(0,1.05fr) minmax(0,1fr)}.right{border-top:0;border-left:1px solid var(--l)}.pic{height:440px}}
@@ -863,22 +918,22 @@ class RoborockPanel extends RbTrack(RbButtons(HTMLElement)) {
       .furn{pointer-events:none;fill:color-mix(in srgb,var(--t) 9%,transparent);stroke:var(--m);stroke-opacity:.45;stroke-width:1.5;stroke-linejoin:round}.furn .line{fill:none}
       .rm{fill:transparent}.can .rm.has{cursor:pointer}.can .rm.has:hover{fill:color-mix(in srgb,var(--t) 6%,transparent)}
       .rm.sel,.can .rm.sel:hover{fill:color-mix(in srgb,var(--p) 20%,transparent)}.rm.done{fill:color-mix(in srgb,var(--g) 13%,transparent)}.rm,.rm:focus,.rm:focus-visible{outline:none}.keys .rm:focus{stroke:var(--p);stroke-width:5}
-      text{fill:var(--m);text-anchor:middle;dominant-baseline:middle;pointer-events:none;paint-order:stroke;stroke:var(--card-background-color,#0e182e);stroke-width:.25em;stroke-linejoin:round}text.sel{fill:var(--p)}text.done{fill:var(--g)}
-      .load{position:absolute;inset:0;display:grid;place-items:center;font-size:12px;color:var(--m)}.trail{pointer-events:none;transition:opacity .4s}.dot{color:var(--p);pointer-events:none;transition:transform .8s}.dot.warn{color:var(--w)}.dot.rest{color:var(--m)}.dot.home{color:var(--g)}.dot.off{opacity:.6;color:var(--m)}
+      text{fill:var(--m);text-anchor:middle;dominant-baseline:middle;pointer-events:none;paint-order:stroke;stroke:var(--card-background-color,#0e182e);stroke-width:.25em;stroke-linejoin:round}text.sel{fill:var(--t)}.tick{fill:none;stroke:var(--g);stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+      .load{position:absolute;inset:0;display:grid;place-items:center;font-size:var(--card-secondary-font-size,12px);color:var(--m)}.trail{pointer-events:none;transition:opacity .4s}.dot{color:var(--p);pointer-events:none;transition:transform .8s}.dot.warn{color:var(--w)}.dot.rest{color:var(--m)}.dot.home{color:var(--g)}.dot.off{opacity:.6;color:var(--m)}
       .k,.d,.dot{--gr:color-mix(in srgb,var(--t) 3%,var(--card-background-color,#0e182e))}.halo{fill:url(#rb-glow);opacity:.45}.gs{stop-color:var(--g)}
-      .st3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.st3 div{border:1px solid var(--l);border-radius:12px;padding:8px 10px;font-size:12px;color:var(--m);font-variant-numeric:tabular-nums}.st3 b{display:block;font-size:17px;line-height:24px;font-weight:500;color:var(--t);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-      .lab{font-size:12px;color:var(--m);display:flex;justify-content:space-between;gap:12px}.lab span:first-child{display:flex;align-items:center;gap:8px}.lab span:last-child{text-align:right}.lab .warn{color:var(--w)}
-      .eq{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(min-content,1fr);gap:8px}.eq.wrap{grid-auto-flow:row;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 8px}.eq .btn{width:100%;min-width:0;padding:0 4px}.chips{display:flex;flex-wrap:wrap;gap:10px 8px}.go{flex:1;min-width:0}.btn.go:not(.no){color:var(--g);border-color:color-mix(in srgb,var(--g) 55%,transparent);background:color-mix(in srgb,var(--g) 12%,transparent)}.btn.go.lit{background:color-mix(in srgb,var(--g) 24%,transparent)}.go span{overflow:hidden;text-overflow:ellipsis}
-      .fold{display:flex;align-items:center;gap:12px;width:100%;min-height:44px;padding:0 14px;border:0;border-top:1px solid var(--l);background:none;text-align:left}.fold ha-icon{width:18px;height:18px;--mdc-icon-size:18px;color:var(--m)}.fold ha-icon:last-child{margin-left:-4px;transition:transform .2s}.fold.open ha-icon:last-child{transform:rotate(180deg)}.fold span{margin-left:auto;font-size:12px;color:var(--m)}.fold span.warn{color:var(--w)}.fold .di{width:22px;height:22px;margin:0 -2px;flex:none}.fold+.sec{border-top:0;padding-top:4px}
-      .part{display:grid;grid-template-columns:92px 1fr 62px;gap:10px;align-items:center;font-size:12px;color:var(--m)}.part span:last-child{text-align:right}.part i{background:var(--g)}.part.low i{background:var(--w)}.part.low span:last-child{color:var(--w)}
-      .set{display:flex;align-items:center;gap:12px}.set>div{flex:1}.set ha-icon{width:18px;height:18px;--mdc-icon-size:18px;color:var(--m)}.set small{display:block;font-size:12px;line-height:18px;color:var(--m)}
+      .st3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.st3 div{border:1px solid var(--l);border-radius:12px;padding:8px 10px;font-size:var(--card-secondary-font-size,12px);color:var(--m);font-variant-numeric:tabular-nums}.st3 b{display:block;font-size:17px;line-height:24px;font-weight:500;color:var(--t);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .lab{font-size:var(--card-secondary-font-size,12px);color:var(--m);display:flex;justify-content:space-between;gap:12px}.lab span:first-child{display:flex;align-items:center;gap:8px}.lab span:last-child{text-align:right}.lab .warn{color:var(--w)}
+      .eq{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(min-content,1fr);gap:8px}.eq.wrap{grid-auto-flow:row;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 8px}.eq .btn{width:100%;min-width:0;padding:0 4px}.chips{display:flex;flex-wrap:wrap;gap:10px 8px}.go{flex:1;min-width:0}.btn.go{border-color:color-mix(in srgb,var(--g) 55%,transparent);background:color-mix(in srgb,var(--g) 12%,transparent)}.btn.go:not(.no){--c:var(--g)}.go span{overflow:hidden;text-overflow:ellipsis}
+      .fold{display:flex;align-items:center;gap:12px;width:100%;min-height:44px;padding:0 14px;border:0;border-top:1px solid var(--l);background:none;text-align:left}.fold ha-icon{width:18px;height:18px;--mdc-icon-size:18px;color:var(--m)}.fold ha-icon:last-child{margin-left:-4px;transition:transform .2s}.fold.open ha-icon:last-child{transform:rotate(180deg)}.fold span{margin-left:auto;font-size:var(--card-secondary-font-size,12px);color:var(--m)}.fold span.warn{color:var(--w)}.fold .di{width:22px;height:22px;margin:0 -2px;flex:none}.fold+.sec{border-top:0;padding-top:4px}
+      .part{font-variant-numeric:tabular-nums;display:grid;grid-template-columns:92px 1fr 62px;gap:10px;align-items:center;font-size:var(--card-secondary-font-size,12px);color:var(--m)}.part span:last-child{text-align:right}.part i{background:var(--g)}.part.low i{background:var(--w)}.part.low span:last-child{color:var(--w)}
+      .set{display:flex;align-items:center;gap:12px}.set>div{flex:1}.set ha-icon{width:18px;height:18px;--mdc-icon-size:18px;color:var(--m)}.set small{display:block;font-size:var(--card-secondary-font-size,12px);line-height:18px;color:var(--m)}
       @container(max-width:599px){.hd,.left,.sec,.fold{padding-left:6px;padding-right:6px}}
       @media(prefers-reduced-motion:reduce){.dot,.trail,.bar i,.fold ha-icon:last-child{transition:none}}
     </style><div class="hd"><span class="bot"></span><div class="tx"><b></b><span></span></div>${rbBtn("close", "q", RB_IC.close, "Close")}</div>
-    <div class="two"><div class="left"><div class="row tabs" hidden></div><div class="pic"><svg preserveAspectRatio="xMidYMid meet" role="group" aria-label="Floorplan"><defs><radialGradient id="rb-glow"><stop class="gs" offset="0" stop-opacity=".9"/><stop class="gs" offset="1" stop-opacity="0"/></radialGradient></defs><g class="r"></g><g class="furn"></g><g class="trail"></g><path class="walls" fill-rule="evenodd"/><g class="k"></g><g class="d"></g><g class="t"></g></svg><div class="load" hidden>Loading…</div></div><div class="pic cam" hidden></div><div class="st3"></div></div>
+    <div class="two"><div class="left"><div class="row tabs" hidden></div><div class="pic"><svg preserveAspectRatio="xMidYMid meet" role="group" aria-label="Floorplan"><defs><radialGradient id="rb-glow"><stop class="gs" offset="0" stop-opacity=".9"/><stop class="gs" offset="1" stop-opacity="0"/></radialGradient><mask id="rb-m" maskUnits="userSpaceOnUse" x="-9999" y="-9999" width="19998" height="19998"><rect x="-9999" y="-9999" width="19998" height="19998" fill="#fff"/><g class="dim"></g></mask></defs><g class="r"></g><g class="furn"></g><g mask="url(#rb-m)"><g class="trail"></g></g><path class="walls" fill-rule="evenodd"/><g class="k"></g><g class="d"></g><g class="t"></g><g class="ticks"></g></svg><div class="load" hidden>Loading…</div></div><div class="pic cam" hidden></div><div class="st3"></div></div>
     <div class="right"><div class="ctl"></div><div class="folds"></div></div></div>`;
     const $ = (s) => this.shadowRoot.querySelector(s);
-    this._el = { bot: $(".hd .bot"), hd: $(".hd"), two: $(".two"), load: $(".load"), name: $(".hd b"), sub: $(".hd .tx span"), tabs: $(".tabs"), pic: $(".pic"), svg: $(".pic>svg"), cam: $(".cam"), rooms: $(".r"), furn: $(".furn"), trail: $(".trail"), walls: $(".walls"), dot: $(".d"), dock: $(".k"), text: $(".t"), stats: $(".st3"), ctl: $(".ctl"), folds: $(".folds") };
+    this._el = { bot: $(".hd .bot"), hd: $(".hd"), two: $(".two"), load: $(".load"), name: $(".hd b"), sub: $(".hd .tx span"), tabs: $(".tabs"), pic: $(".pic"), svg: $(".pic>svg"), cam: $(".cam"), rooms: $(".r"), furn: $(".furn"), trail: $(".trail"), walls: $(".walls"), dot: $(".d"), dock: $(".k"), text: $(".t"), dim: $(".dim"), ticks: $(".ticks"), stats: $(".st3"), ctl: $(".ctl"), folds: $(".folds") };
     this.shadowRoot.addEventListener("click", (e) => { const b = e.target.closest?.("[data-a]"); if (b && !b.disabled) this._tap(b.dataset.a); });
     // only the keyboard needs to see which room it is on. Browsers also frame a room that was clicked, once it is redrawn.
     this.shadowRoot.addEventListener("pointerdown", () => this._el.svg.classList.remove("keys"), true);
@@ -899,7 +954,8 @@ class RoborockPanel extends RbTrack(RbButtons(HTMLElement)) {
     const [art, look] = R.icon(); rbSet(E.bot, art); E.bot.className = `bot ${look}`;
     if (!free) this._sel = [];
     this._history(R); this._drawPlan(); E.trail.style.opacity = R.out ? 0.9 : this._sel.length ? 0 : 0.35; this._map(R);
-    rbSmooth(E.two, () => this._focusKeep(() => { this._drawStats(); this._drawControls(); this._drawFolds(); this._drawTabs(); }));
+    const draw = () => this._focusKeep(() => { E.pic.hidden = !(this._plan || (this._cfg.plan && !this._loaded)) || !!this._cam; this._drawStats(); this._drawControls(); this._drawFolds(); this._drawTabs(); });
+    if (this._shown) rbSmooth(E.two, draw); else { this._shown = true; draw(); }
   }
 
   // 12 px in plan units. The laid out size, as the popup still grows on screen while it opens.
@@ -907,7 +963,6 @@ class RoborockPanel extends RbTrack(RbButtons(HTMLElement)) {
 
   _drawPlan() {
     const P = this._plan, R = this._R, E = this._el;
-    E.pic.hidden = !(P || (this._cfg.plan && !this._loaded)) || !!this._cam;
     if (!P) return;
     if (this._drawn !== P) {
       this._drawn = P;
@@ -922,7 +977,8 @@ class RoborockPanel extends RbTrack(RbButtons(HTMLElement)) {
     const cls = (id) => { const s = (this._on[id] || []).map((r) => r.id); if (!s.length) return ""; if (free) return s.some((i) => this._sel.includes(i)) ? "sel" : ""; if (id !== here && s.some((i) => this._done.has(i))) return "done"; return id === here || s.some((i) => job.includes(i)) ? "sel" : ""; };
     E.svg.classList.toggle("can", free);
     this._focusKeep(() => rbSet(E.rooms, P.rooms.map((r) => { const has = !!this._on[r.id], c = cls(r.id); return `<polygon class="rm ${has ? "has" : ""} ${c}" points="${r.pts.map((q) => q.join()).join(" ")}"${has && free ? ` data-a="plan:${rbEsc(r.id)}" tabindex="0" role="button" aria-pressed="${c === "sel"}" aria-label="${rbEsc(rbCap(r.id))}"` : ""}/>`; }).join("")));
-    rbSet(E.text, P.rooms.filter((r) => this._on[r.id]).map((r) => { const c = cls(r.id), q = r.label || rbCentre(r.pts); return `<text class="${c}" x="${q[0]}" y="${q[1]}" font-size="${fs.toFixed(1)}">${rbEsc(rbCap(r.id))}${c === "done" ? " ✓" : ""}</text>`; }).join(""));
+    rbSet(E.text, P.rooms.filter((r) => this._on[r.id]).map((r) => { const c = cls(r.id), q = r.label || rbCentre(r.pts); return `<text class="${c}" x="${q[0]}" y="${q[1]}" font-size="${fs.toFixed(1)}">${rbEsc(rbCap(r.id))}</text>`; }).join(""));
+    const done = P.rooms.filter((r) => cls(r.id) === "done"); rbSet(E.dim, rbDim(done)); rbSet(E.ticks, rbTicks(done, fs));
     const { at, known, out } = this._where(here, fs);
     const { bot, dock } = R.art, r = Math.max(17.5, fs * 0.55), parked = R.home && !!at, back = r * RB_ART.back[dock]; // true to scale unless that is too small to see
     const spot = known || (!parked && this._dock && { at: this._dock });
@@ -982,9 +1038,9 @@ class RoborockPanel extends RbTrack(RbButtons(HTMLElement)) {
       h += `<div class="row">${rbBtn("start", "w go", `${RB_IC.play}<span>Clean ${rbEsc(what)}</span>`)}${p === "idle" ? rbBtn("dock", "", RB_IC.home, "Back to dock") : ""}${rbBtn("find", "", RB_IC.find, "Find it")}</div></div>`;
     } else {
       const job = this._names(R.job()), pc = R.progress;
-      h = `<div class="sec">${pc != null ? `<div class="bar"><i style="transform:scaleX(${Math.min(100, pc) / 100})"></i></div>` : ""}<div class="row">${p === "cleaning" || p === "starting" ? rbBtn("pause", "w on", RB_IC.pause + "Pause") : p === "returning" ? rbBtn("pause", "w", RB_IC.pause + "Stop here") : rbBtn("resume", "w", RB_IC.play + "Carry on")}${p === "returning" ? "" : rbBtn("dock", "w", RB_IC.home + "Dock")}<span class="gap"></span>${rbBtn("find", "w", RB_IC.find + "Find it")}</div>${job ? `<div class="lab"><span>Cleaning</span><span>${rbEsc(job)}</span></div>` : ""}</div><div class="sec">${this._suction()}${this._mopping()}</div>`;
+      h = `<div class="sec">${pc != null ? `<div class="bar"><i style="transform:scaleX(${Math.min(100, pc) / 100})"></i></div>` : ""}<div class="row">${p === "cleaning" || p === "starting" ? rbBtn("pause", "w on", RB_IC.pause + "Pause") : p === "returning" ? rbBtn("pause", "w", RB_IC.pause + "Pause") : rbBtn("resume", "w", RB_IC.play + "Resume")}${rbBtn("dock", p === "returning" ? "w on" : "w", RB_IC.home + "Dock")}<span class="gap"></span>${rbBtn("find", "w", RB_IC.find + "Find it")}</div>${job ? `<div class="lab"><span>Cleaning</span><span>${rbEsc(job)}</span></div>` : ""}</div><div class="sec">${this._suction()}${this._mopping()}</div>`;
     }
-    rbSet(E.ctl, h);
+    rbPatch(E.ctl, h);
   }
   _drawFolds() {
     const R = this._R, due = R.due, f = this._fold, head = (k, t, r, w, ic) => `<button class="fold${f === k ? " open" : ""}" data-a="fold:${k}" aria-expanded="${f === k}">${ic.startsWith("<") ? `<span class="di">${ic}</span>` : rbMdi(ic)}${t}<span class="${w ? "warn" : ""}">${rbEsc(r)}</span>${rbMdi("chevron-down")}</button>`;
@@ -1006,11 +1062,11 @@ class RoborockPanel extends RbTrack(RbButtons(HTMLElement)) {
       const sw = (k, ic, t, s, sub) => (s ? `<div class="set">${rbMdi(ic)}<div>${t}${sub ? `<small>${rbEsc(sub)}</small>` : ""}</div>${rbBtn(k, "w" + (s.state === "on" ? " on" : ""), s.state === "on" ? "On" : "Off", t, rbBad(s))}</div>` : "");
       if (f === "set") h += `<div class="sec">${sw("sw:dnd", "weather-night", "Do not disturb", dnd, hrs)}${sw("sw:lock", "lock-outline", "Child lock", lock, "")}</div>`;
     }
-    rbSet(this._el.folds, h);
+    rbPatch(this._el.folds, h);
   }
   _drawTabs() {
     const E = this._el, cam = this._cfg.camera; E.tabs.hidden = !cam; E.cam.hidden = !this._cam;
-    if (cam) rbSet(E.tabs, rbBtn("cam:0", "w" + (this._cam ? "" : " on"), "Floorplan") + rbBtn("cam:1", "w" + (this._cam ? " on" : ""), "Camera"));
+    if (cam) rbPatch(E.tabs, rbBtn("cam:0", "w" + (this._cam ? "" : " on"), "Floorplan") + rbBtn("cam:1", "w" + (this._cam ? " on" : ""), "Camera"));
   }
   async _camera(on) {
     this._cam = on;
@@ -1127,8 +1183,7 @@ class RoborockLayer extends RbTrack(HTMLElement) {
     if (this._drawn !== P || !E.floor.firstChild) { this._drawn = P; E.floor.innerHTML = P.rooms.map((r) => `<polygon class="f" points="${r.pts.map((q) => q.join()).join(" ")}"/>`).join(""); }
     P.rooms.forEach((r, i) => E.floor.children[i].setAttribute("class", `f ${cls(r.id)}`));
     const done = view ? P.rooms.filter((r) => (free || this._on[r.id]?.length) && did(r.id)) : [];
-    rbSet(E.dim, done.map((r) => `<polygon points="${r.pts.map((q) => q.join()).join(" ")}" fill="#a0a0a0"/>`).join(""));
-    const k = fs / 24; rbSet(E.ticks, done.map((r) => { const [x, y] = r.label || rbCentre(r.pts); return `<path class="tick" stroke-width="${(3 * k).toFixed(2)}" d="M${(x - 9 * k).toFixed(1)} ${(y - 34 * k).toFixed(1)}l${6 * k} ${6 * k} ${12 * k} ${-13 * k}"/>`; }).join(""));
+    rbSet(E.dim, rbDim(done)); rbSet(E.ticks, rbTicks(done, fs));
     E.trail.style.opacity = view && R.phase !== "starting" && !(free && this._sel.length) ? 0.85 : 0; // starting: the picture is still the last clean's
 
     // true to scale, but no larger than 1.8% of the card on each side, so it looks the same size on a small floor that is drawn larger

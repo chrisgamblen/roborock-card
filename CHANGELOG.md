@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.3.5
+
+- With rooms picked, the button says how many: "Clean 1 room", "Clean 3 rooms". The line under the name lists them.
+- Selected buttons, picked rooms and Clean keep the normal text colour. The tint and outline show what is selected.
+- Pause, Dock and the path button stay in the same place while the robot heads home. The path button is now on the far right.
+- "Carry on" and "Stop here" are now "Resume" and "Pause".
+- Finished rooms look the same in the popup as on a floorplan card: a green tint, a tick above the name and a dimmer path.
+- The card opens at its full size, with the rooms from last time, instead of growing when the list arrives.
+- Buttons glide to their new width, and switching to the camera is smooth.
+- Room buttons on the slim card are 44px tall to tap.
+- The popup's text sizes follow the theme, and its buttons are updated in place, which is lighter on wall tablets.
+
 ## v1.3.4
 
 - Picking a room cleans it even when the robot lists it under a different number than its map does. Before, the robot set off and went straight back to its dock.
