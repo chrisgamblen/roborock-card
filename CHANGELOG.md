@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.3.3
+
+- The path also lines up when the Roborock app lists a room under a different number than its map does, which can happen after merging or renaming rooms.
+
 ## v1.3.2
 
 - The path is drawn as thin, smooth lines, equally thick on every floorplan. Before, it was a picture that grew with the plan, so it looked heavier on some floors than on others.

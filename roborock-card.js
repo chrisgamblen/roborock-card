@@ -7,7 +7,7 @@
  * Everything is found from the vacuum's own device in Home Assistant, so a robot or dock
  * without a feature simply doesn't show it.
  */
-const RB_VERSION = "1.3.2";
+const RB_VERSION = "1.3.3";
 const RB_ARM = 5000;       // how long a quick clean waits for the second tap
 const RB_HOLD = 5000;      // how long an accepted button stays lit when nothing reports back
 // browser_mod fills the screen at these sizes, but its wide style would keep the width below and leave a gap on the right
@@ -599,7 +599,8 @@ function rbBend(near, by, inR, plan, score, nudge) {
 // Home Assistant leaves out a room that has no name in the Roborock app, though the map still draws it. The first line-up shows which
 // room of the plan that is, and the second one uses it.
 function rbFit(px, w, h, groups, plan, prev) {
-  const add = (more) => [...groups, ...more.filter((m) => !groups.some((g) => g.key === m.key || g.ids.includes(m.ids[0])))];
+  // a room can also be listed under a number that the map doesn't draw, after rooms were merged or named again. Then the map decides.
+  const add = (more) => [...groups.filter((g) => !more.some((m) => g.key !== m.key && g.ids.includes(m.ids[0]))), ...more.filter((m) => !groups.some((g) => g.key === m.key))];
   if (prev?.more) { const f = rbLineUp(px, w, h, add(prev.more), plan, prev); if (f) return { ...f, more: prev.more }; }
   const f = rbLineUp(px, w, h, groups, plan); if (!f) return null;
   const more = f.found, g = more.length ? rbLineUp(px, w, h, add(more), plan) : null;
@@ -659,7 +660,7 @@ function rbLineUp(px, w, h, groups, plan, prev) {
   // a different floor can be squeezed to fit, but its rooms come out the wrong size or its walls don't meet the plan's
   const size = ((used.reduce((k, g) => k + g.n, 0) + onP.length) * step * step * Math.abs(best.t[0] * best.t[3] - best.t[1] * best.t[2])) / used.reduce((k, g) => k + g.ids.reduce((q, id) => q + rbCentre(plan.rooms[id - 1].pts)[2], 0), 0);
   if (rooms(best.t) < 0.75 || best.v < 0.8 || size < 0.3 || size > 1.3) return null;
-  const taken = new Set([...by.values()].flatMap((g) => g.ids)), found = [];
+  const taken = new Set(used.flatMap((g) => g.ids)), found = [];
   for (const [key, a] of [...un].sort((p, q) => q[1].length - p[1].length)) {
     if (a.length * 20 < inR.length) continue; // a scrap says too little
     const n = {}; for (const [x, y] of a) { const q = G.room[at(best.t, x, y)]; n[q] = (n[q] || 0) + 1; }
@@ -750,7 +751,7 @@ const RbTrack = (Base) => class extends Base {
       for (const [id, rs] of Object.entries(this._on)) for (const r of rs) { const k = rbRoomKey(r.id); if (!groups.has(k)) groups.set(k, { key: k, ids: [] }); groups.get(k).ids.push(id); }
       // a colour that an unmatched room also uses says nothing about where it is
       for (const r of this._extra) groups.delete(rbRoomKey(r.id));
-      const al = this._cfg.align, fk = `${eid}|${this._cfg.plan}`;
+      const al = this._cfg.align, fk = `${eid}|${this._cfg.plan}|${JSON.stringify([...groups.values()])}`;
       let t = null, f = null;
       if (al) { const s = al.scale ?? 1, r = ((al.rotate || 0) * Math.PI) / 180, a = s * Math.cos(r), b = s * Math.sin(r); t = [a, b, -b, a, al.x || 0, al.y || 0]; }
       else {
