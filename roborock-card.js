@@ -7,7 +7,7 @@
  * Everything is found from the vacuum's own device in Home Assistant, so a robot or dock
  * without a feature simply doesn't show it.
  */
-const RB_VERSION = "1.3.6";
+const RB_VERSION = "1.3.7";
 const RB_ARM = 5000;       // how long a quick clean waits for the second tap
 const RB_HOLD = 5000;      // how long an accepted button stays lit when nothing reports back
 // browser_mod fills the screen at these sizes, but its wide style would keep the width below and leave a gap on the right
@@ -198,7 +198,7 @@ class RbRobot {
     if (p === "returning") return [["Going back to the dock"]];
     const s = this.s("sensor.status"), b = this.battery, busy = s && /empty|wash|mop|dry|updat/.test(s.state);
     const first = busy ? this.fmt(s) : this.s("binary_sensor.mop_drying_status", "binary_sensor.dock_mop_drying")?.state === "on" ? "Drying the mop" : p === "idle" ? "Stopped, off the dock" : b != null && b < 100 ? "Charging" : "Docked";
-    return [[first], ...(b != null ? [[`${Math.round(b)}%`]] : []), ...(this.due.length ? [["Parts due", true]] : [])];
+    return [[first], ...(b != null ? [[`${Math.round(b)}%`]] : []), ...(this.due.length ? [["Service due", true]] : [])];
   }
   statusHtml() { return this.status().map(([t, w]) => (w ? `<em>${rbEsc(t)}</em>` : rbEsc(t))).join(" · "); }
   call(domain, service, data, target) { return this.hass.callService(domain, service, data, { entity_id: target || this.id }); }
@@ -619,6 +619,39 @@ function rbGhost(px, w, h, step) {
   }
   return skip;
 }
+// Such a piece can also hang on to its room: the wall in front of it is redrawn after every clean and can lose a bit, or all, of itself.
+// So these are the straight cuts worth trying: across the edge of the map, beyond everywhere the robot has driven, along the clearest
+// wall there and just past its path. Only a better line-up with the plan can tell which cut, if any, is right.
+// A cut is { ax, s, at }: what lies past "at" along x (ax 0) or y (ax 1), on the side s, is left out
+const rbPast = (c, x, y) => ((c.ax ? y : x) - c.at) * c.s > 0;
+function rbCuts(px, w, h) {
+  const step = Math.max(1, Math.round(Math.sqrt((w * h) / 250000))), all = new Map(), been = new Set(), out = [];
+  const line = [w, h].map((n) => ({ floor: new Map(), wall: new Uint32Array(n), way: [n, -1] })); let floor = 0, last = 0;
+  for (let y = 0; y < h; y += step) for (let x = 0; x < w; x += step) {
+    const i = (y * w + x) * 4; if (px[i + 3] < 200) continue; const at = [x, y];
+    if (rbNear(px, i, 147, 194, 238, 2)) { for (const a of [0, 1]) { const q = line[a].way; q[0] = Math.min(q[0], at[a]); q[1] = Math.max(q[1], at[a]); } if (last) been.add(last); continue; }
+    if (rbNear(px, i, 93, 109, 126, 1)) { for (const a of [0, 1]) line[a].wall[at[a]]++; continue; }
+    const k = (px[i] << 16) | (px[i + 1] << 8) | px[i + 2]; if (!RB_FLOOR.has(k)) continue;
+    last = k; floor++; all.set(k, (all.get(k) || 0) + 1); for (const a of [0, 1]) { const m = line[a].floor; if (!m.has(at[a])) m.set(at[a], new Map()); const q = m.get(at[a]); q.set(k, (q.get(k) || 0) + 1); }
+  }
+  if (!been.size) return out;
+  for (const ax of [0, 1]) for (const s of [-1, 1]) {
+    const L = line[ax], edge = L.way[s < 0 ? 0 : 1], end = s < 0 ? 0 : [w, h][ax] - 1; let mine = 0, other = 0, best = null, bw = 0;
+    // from the outside in, up to the path
+    for (let at = end - (s < 0 ? 0 : end % step); s < 0 ? at < edge : at > edge; at -= s * step) {
+      for (const [k, n] of L.floor.get(at) || []) if (been.has(k)) mine += n; else other += n;
+      if (mine > floor * 0.03 && L.wall[at] >= bw) { bw = L.wall[at]; best = at; }
+    }
+    if (mine < floor * 0.03 || other > floor * 0.02) continue;
+    const near = edge + s * 4 * step, cuts = bw ? [best + s * step] : []; if (!bw || Math.abs(near - best) > 3 * step) cuts.push(near);
+    // a cut that takes more than half of a room is going through the room itself
+    for (const c of cuts) {
+      const off = new Map(); for (const [at, m] of L.floor) if (s < 0 ? at < c : at > c) for (const [k, n] of m) off.set(k, (off.get(k) || 0) + n);
+      if ([...off].every(([k, n]) => n < all.get(k) / 2)) out.push({ ax, s, at: c });
+    }
+  }
+  return out;
+}
 // rooms in one line along the plan: start each doorway where the map changes colour, then nudge them all.
 // Here the path also has to keep half a robot's width from the walls, which is what finds the doorways.
 function rbBend(near, by, inR, plan, score, nudge) {
@@ -654,20 +687,27 @@ function rbBend(near, by, inR, plan, score, nudge) {
 }
 // Home Assistant leaves out a room that has no name in the Roborock app, though the map still draws it. The first line-up shows which
 // room of the plan that is, and the second one uses it.
-function rbFit(px, w, h, groups, plan, prev) {
+function rbFit(px, w, h, groups, plan, prev, known) {
   // a room can also be listed under a number that the map doesn't draw, after rooms were merged or named again. Then the map decides.
   const add = (more) => [...groups.filter((g) => !more.some((m) => g.key !== m.key && g.ids.includes(m.ids[0]))), ...more.filter((m) => !groups.some((g) => g.key === m.key))];
-  if (prev?.more) { const f = rbLineUp(px, w, h, add(prev.more), plan, prev); if (f) return { ...f, more: prev.more }; }
-  const f = rbLineUp(px, w, h, groups, plan); if (!f) return null;
-  const more = f.found, g = more.length ? rbLineUp(px, w, h, add(more), plan) : null;
-  return g ? { ...g, more } : { ...f, more: [] };
+  if (prev?.more) { const f = rbLineUp(px, w, h, add(prev.more), plan, prev.cut, prev); if (f && f.v > prev.v - 0.05) return { ...f, more: prev.more, cut: prev.cut }; }
+  const fit = (cut) => {
+    const f = rbLineUp(px, w, h, groups, plan, cut); if (!f) return null;
+    const more = f.found, g = more.length ? rbLineUp(px, w, h, add(more), plan, cut) : null;
+    return g ? { ...g, more, cut } : { ...f, more: [], cut };
+  };
+  // the cut that was right last time saves the search, for as long as it fits as well as it did
+  const old = known && known.w === w && known.h === h ? fit(known.cut) : null; if (old && old.v > known.v - 0.05) return old;
+  let best = fit(); if (old && (!best || old.v > best.v + 0.05)) best = old;
+  for (const cut of rbCuts(px, w, h)) { const f = fit(cut); if (f && (!best || f.v > best.v + (best.cut ? 0 : 0.1))) best = f; }
+  return best;
 }
-function rbLineUp(px, w, h, groups, plan, prev) {
+function rbLineUp(px, w, h, groups, plan, cut, prev) {
   const G = rbGrid(plan), by = new Map(groups.map((g) => [g.key, { ids: g.ids.map((id) => plan.rooms.findIndex((r) => r.id === id) + 1), n: 0, x: 0, y: 0 }]));
   const step = Math.max(1, Math.round(Math.sqrt((w * h) / 250000))), inR = [], onW = [], onP = [];
   const skip = rbGhost(px, w, h, step), un = new Map();
   for (let y = 0, j = 0; y < h; y += step) for (let x = 0; x < w; x += step, j++) {
-    const i = (y * w + x) * 4; if (px[i + 3] < 200 || skip[j]) continue;
+    const i = (y * w + x) * 4; if (px[i + 3] < 200 || skip[j] || (cut && rbPast(cut, x, y))) continue;
     if (rbNear(px, i, 147, 194, 238, 2)) { onP.push([x, y]); continue; }
     if (rbNear(px, i, 93, 109, 126, 1) || rbNear(px, i, 100, 196, 254, 1)) { onW.push([x, y]); continue; }
     const g = by.get((px[i] << 16) | (px[i + 1] << 8) | px[i + 2]); if (g) { g.n++; g.x += x; g.y += y; inR.push([x, y, g]); }
@@ -828,7 +868,9 @@ const RbTrack = (Base) => class extends Base {
       let t = null, f = null;
       if (al) { const s = al.scale ?? 1, r = ((al.rotate || 0) * Math.PI) / 180, a = s * Math.cos(r), b = s * Math.sin(r); t = [a, b, -b, a, al.x || 0, al.y || 0]; }
       else {
-        f = rbFit(d, w, h, [...groups.values()], this._plan, RB_FIT.get(fk));
+        const kk = `rb-cut-${eid}|${this._cfg.plan}`, had = RB_FIT.get(fk); let known = null; try { known = JSON.parse(localStorage.getItem(kk)); } catch {}
+        f = rbFit(d, w, h, [...groups.values()], this._plan, had, known);
+        if (f && f.cut !== had?.cut) try { if (f.cut) localStorage.setItem(kk, JSON.stringify({ cut: f.cut, v: f.v, w, h })); else localStorage.removeItem(kk); } catch {}
         this._fitScore = f?.score ?? null;
         if (f) { t = f.t; RB_FIT.set(fk, f); this._byPlace(d, f, eid); this._number(R, f); }
       }
@@ -1046,7 +1088,7 @@ class RoborockPanel extends RbTrack(RbButtons(HTMLElement)) {
     const R = this._R, due = R.due, f = this._fold, head = (k, t, r, w, ic) => `<button class="fold${f === k ? " open" : ""}" data-a="fold:${k}" aria-expanded="${f === k}">${ic.startsWith("<") ? `<span class="di">${ic}</span>` : rbMdi(ic)}${t}<span class="${w ? "warn" : ""}">${rbEsc(r)}</span>${rbMdi("chevron-down")}</button>`;
     let h = "";
     if (R.parts.length) {
-      h += head("parts", "Parts", due.length ? `${due.length} due` : "All fine", due.length, "wrench-outline");
+      h += head("parts", "Service", due.length ? `${due.length} due` : "All fine", due.length, "wrench-outline");
       if (f === "parts") h += `<div class="sec">${R.parts.map((p) => `<div class="part ${p.h < 1 ? "low" : ""}"><span>${p.n}</span><div class="bar"><i style="transform:scaleX(${p.h < 1 ? 1 : Math.min(1, p.h / p.full)})"></i></div><span>${p.h < 1 ? (p.wipe ? "Clean now" : "Replace") : `${Math.round(p.h)} h left`}</span></div>`).join("")}</div>`;
     }
     const jobs = [["dust_emptying", "Empty bin", "Emptying", "delete-empty-outline"], ["mop_washing", "Wash mop", "Washing", "water-sync"], ["mop_drying", "Dry mop", "Drying", "weather-windy"]].map(([k, l, on, ic]) => ({ k, l, on, ic, s: R.s(`switch.${k}`) })).filter((j) => j.s);

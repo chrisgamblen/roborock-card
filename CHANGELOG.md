@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.3.7
+
+- The path lines up when the robot has mapped a space that isn't there, such as a reflection in a mirror, even if the wall in front of it is partly or completely missing from its map. The card finds where to cut by trying it against the floorplan, and remembers the cut that fits.
+- "Parts" is now "Service", and "Parts due" is "Service due".
+
 ## v1.3.6
 
 - Every progress line is 2px, in the popup and on the slim card, as it already was on a floorplan card.

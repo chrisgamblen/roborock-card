@@ -1,6 +1,6 @@
 # Roborock card
 
-Version 1.3.6. A slim card for one Roborock robot, and a popup with your floorplan and all its controls. It uses Home Assistant's built-in [Roborock integration](https://www.home-assistant.io/integrations/roborock/), and browser_mod for the popup. Without browser_mod, the controls open under the row instead.
+Version 1.3.7. A slim card for one Roborock robot, and a popup with your floorplan and all its controls. It uses Home Assistant's built-in [Roborock integration](https://www.home-assistant.io/integrations/roborock/), and browser_mod for the popup. Without browser_mod, the controls open under the row instead.
 
 ## Install with HACS
 
@@ -52,7 +52,7 @@ The shadow root needs four elements, in the plan's own units: `#wrap` around eve
 - With the mop fitted, choose the mop route and water level, unless the job is vacuum only. If a route or level is set room by room in the Roborock app, it says so, and picking one here replaces that.
 - While it cleans, the plan shows its path and position, and ticks the rooms its path has covered, as on a floorplan card. A room it only drives through gets no tick. The picture comes from Roborock about every 30 seconds.
 - When docked, the last path stays on the plan, faded, with the robot on its dock.
-- Parts, dock and settings show only what Home Assistant has for that robot.
+- Service, dock and settings show only what Home Assistant has for that robot.
 
 ## Options
 
