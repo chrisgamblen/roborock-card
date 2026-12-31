@@ -7,8 +7,9 @@
  * Everything is found from the vacuum's own device in Home Assistant, so a robot or dock
  * without a feature simply doesn't show it.
  */
-const RB_VERSION = "1.3.7";
+const RB_VERSION = "1.3.8";
 const RB_ARM = 5000;       // how long a quick clean waits for the second tap
+const RB_WALL = 14;        // half the thickest wall between two rooms, in plan units
 const RB_HOLD = 5000;      // how long an accepted button stays lit when nothing reports back
 // browser_mod fills the screen at these sizes, but its wide style would keep the width below and leave a gap on the right
 const RB_WIDE = "--popup-wide-width:min(960px,90vw);@media (max-width:450px),(max-height:500px){--popup-wide-width:calc(100vw - var(--safe-area-inset-left,0px) - var(--safe-area-inset-right,0px));}";
@@ -529,7 +530,19 @@ const rbShift = (k, v) => {
   let i = 1; while (v > p[i][0]) i++; const [a, s] = p[i - 1], [b, e] = p[i]; return v + s + ((e - s) * (v - a)) / (b - a);
 };
 const rbPut = (t, x, y) => { const q = [t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5]]; if (t.k) q[t.k.ax] = rbShift(t.k, q[t.k.ax]); return q; };
-// the path picture on the plan, one piece for each stretch
+// Where the robot can be: the rooms, with the walls and doorways between them. The outside walls and all beyond them are not.
+function rbIndoors(plan) {
+  const G = rbGrid(plan); if (G.indoors) return G.indoors;
+  const n = Math.round(RB_WALL / G.c), grow = (a) => { for (let k = 0; k < n; k++) { const b = a.slice(); for (let i = G.w; i < a.length - G.w; i++) if (!a[i] && (a[i - 1] || a[i + 1] || a[i - G.w] || a[i + G.w])) b[i] = 1; a = b; } return a; };
+  const wide = grow(G.room.map((r) => (r ? 1 : 0))), out = grow(wide.map((v) => (v ? 0 : 1))); return (G.indoors = out.map((v, i) => (v && !G.room[i] ? 0 : 1)));
+}
+// a place on the plan, or the nearest one indoors, for a robot that has lost its place
+function rbInto(plan, q) {
+  const G = rbGrid(plan), A = rbIndoors(plan), X = (q[0] - G.ox) / G.c, Y = (q[1] - G.oy) / G.c; if (rbIsIn(plan, q)) return q;
+  let best = null, bd = 1e9; for (let y = 0; y < G.h; y++) for (let x = 0; x < G.w; x++) if (A[y * G.w + x]) { const d = (x + 0.5 - X) ** 2 + (y + 0.5 - Y) ** 2; if (d < bd) { bd = d; best = [x, y]; } }
+  return best ? [G.ox + (best[0] + 0.5) * G.c, G.oy + (best[1] + 0.5) * G.c] : q;
+}
+const rbIsIn = (plan, [x, y]) => { const G = rbGrid(plan), X = Math.floor((x - G.ox) / G.c), Y = Math.floor((y - G.oy) / G.c); return X >= 0 && Y >= 0 && X < G.w && Y < G.h && !!rbIndoors(plan)[Y * G.w + X]; };
 // How much of each room's open floor the path has reached, by plan room id. pts holds plan x, y pairs.
 function rbCover(plan, pts) {
   const G = rbGrid(plan), S = 20, cell = new Map(), all = {}, hit = {}, key = (x, y) => Math.floor(x / S) * 1e5 + Math.floor(y / S);
@@ -624,19 +637,20 @@ function rbGhost(px, w, h, step) {
 // wall there and just past its path. Only a better line-up with the plan can tell which cut, if any, is right.
 // A cut is { ax, s, at }: what lies past "at" along x (ax 0) or y (ax 1), on the side s, is left out
 const rbPast = (c, x, y) => ((c.ax ? y : x) - c.at) * c.s > 0;
-function rbCuts(px, w, h) {
+function rbCuts(px, w, h, lost) {
   const step = Math.max(1, Math.round(Math.sqrt((w * h) / 250000))), all = new Map(), been = new Set(), out = [];
-  const line = [w, h].map((n) => ({ floor: new Map(), wall: new Uint32Array(n), way: [n, -1] })); let floor = 0, last = 0;
+  const line = [w, h].map((n) => ({ floor: new Map(), wall: new Uint32Array(n), way: new Uint32Array(n) })); let floor = 0, last = 0, path = 0;
   for (let y = 0; y < h; y += step) for (let x = 0; x < w; x += step) {
     const i = (y * w + x) * 4; if (px[i + 3] < 200) continue; const at = [x, y];
-    if (rbNear(px, i, 147, 194, 238, 2)) { for (const a of [0, 1]) { const q = line[a].way; q[0] = Math.min(q[0], at[a]); q[1] = Math.max(q[1], at[a]); } if (last) been.add(last); continue; }
+    if (rbNear(px, i, 147, 194, 238, 2)) { path++; for (const a of [0, 1]) line[a].way[at[a]]++; if (last) been.add(last); continue; }
     if (rbNear(px, i, 93, 109, 126, 1)) { for (const a of [0, 1]) line[a].wall[at[a]]++; continue; }
     const k = (px[i] << 16) | (px[i + 1] << 8) | px[i + 2]; if (!RB_FLOOR.has(k)) continue;
     last = k; floor++; all.set(k, (all.get(k) || 0) + 1); for (const a of [0, 1]) { const m = line[a].floor; if (!m.has(at[a])) m.set(at[a], new Map()); const q = m.get(at[a]); q.set(k, (q.get(k) || 0) + 1); }
   }
   if (!been.size) return out;
   for (const ax of [0, 1]) for (const s of [-1, 1]) {
-    const L = line[ax], edge = L.way[s < 0 ? 0 : 1], end = s < 0 ? 0 : [w, h][ax] - 1; let mine = 0, other = 0, best = null, bw = 0;
+    const L = line[ax], end = s < 0 ? 0 : [w, h][ax] - 1; let edge = end, n = 0, mine = 0, other = 0, best = null, bw = 0;
+    while ((n += L.way[edge]) <= (lost ? path * 0.08 : 0)) edge -= s;
     // from the outside in, up to the path
     for (let at = end - (s < 0 ? 0 : end % step); s < 0 ? at < edge : at > edge; at -= s * step) {
       for (const [k, n] of L.floor.get(at) || []) if (been.has(k)) mine += n; else other += n;
@@ -699,7 +713,11 @@ function rbFit(px, w, h, groups, plan, prev, known) {
   // the cut that was right last time saves the search, for as long as it fits as well as it did
   const old = known && known.w === w && known.h === h ? fit(known.cut) : null; if (old && old.v > known.v - 0.05) return old;
   let best = fit(); if (old && (!best || old.v > best.v + 0.05)) best = old;
-  for (const cut of rbCuts(px, w, h)) { const f = fit(cut); if (f && (!best || f.v > best.v + (best.cut ? 0 : 0.1))) best = f; }
+  // a robot that loses its place can also draw some of its path out there. So if the rooms still don't fit, the edges are tried without their last bit of path
+  for (const lost of [false, true]) {
+    if (lost && best && (best.cut || best.score > 0.93)) break;
+    for (const cut of rbCuts(px, w, h, lost)) { const f = fit(cut); if (f && (!best || f.v > best.v + (best.cut ? 0 : 0.08))) best = f; }
+  }
   return best;
 }
 function rbLineUp(px, w, h, groups, plan, cut, prev) {
@@ -825,12 +843,14 @@ const RbTrack = (Base) => class extends Base {
     const R = this._R;
     // where the dock is and which way it faces is learned while the robot is on it, and kept for when it is away or its map is still loading
     const mem = `rb-dock-${R.id}|${this._cfg.plan}|${R.s("select.selected_map")?.state || ""}`; let known = null; try { known = JSON.parse(localStorage.getItem(mem)); } catch {}
-    if (R.home && this._bot) {
-      const b = this._bot, far = !known || Math.hypot(b[0] - known.at[0], b[1] - known.at[1]) > 60, D = this._dock, dx = D && D[0] - b[0], dy = D && D[1] - b[1];
+    // on its dock, a robot is always about 33 units from the dock's own mark. Further off, it has lost its place, and where it was before says more
+    const lost = R.home && this._bot && this._dock && Math.hypot(this._bot[0] - this._dock[0], this._bot[1] - this._dock[1]) > 50, bot = lost ? null : this._bot;
+    if (R.home && bot) {
+      const b = bot, far = !known || Math.hypot(b[0] - known.at[0], b[1] - known.at[1]) > 60, D = this._dock, dx = D && D[0] - b[0], dy = D && D[1] - b[1];
       if (D || far) { known = { at: b, tilt: !D ? undefined : Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 90 : 270) : dy > 0 ? 180 : 0 }; try { localStorage.setItem(mem, JSON.stringify(known)); } catch {} }
     }
     // the robot: where its map shows it, else on its dock, else, while it is out, under the name of the room it says it is in
-    const P = this._plan, pr = here && P.rooms.find((r) => r.id === here), q = pr && (pr.label || rbCentre(pr.pts)), out = R.out && !["washing", "starting"].includes(R.phase), at = this._bot || (R.home ? known?.at || this._dock : out && q ? [q[0], q[1] + fs * 1.5] : null);
+    const P = this._plan, pr = here && P.rooms.find((r) => r.id === here), q = pr && (pr.label || rbCentre(pr.pts)), out = R.out && !["washing", "starting"].includes(R.phase), at = bot || (R.home ? known?.at || this._dock : out && q ? [q[0], q[1] + fs * 1.5] : null);
     return { at, known, out };
   }
   _put(g, [x, y], html, cls, r, tilt = 0) {
@@ -879,9 +899,9 @@ const RbTrack = (Base) => class extends Base {
       for (let i = 0; i < d.length; i += 4) {
         if (rbNear(d, i, 255, 255, 255, 2) && d[i + 3] > 200) { n++; bx += (i / 4) % w; by += Math.floor(i / 4 / w); }
         else if (d[i + 3] > 100 && RB_DOCK_RGB.has((d[i] << 16) | (d[i + 1] << 8) | d[i + 2])) { m++; cx0 += (i / 4) % w; cy0 += Math.floor(i / 4 / w); } // the dock
-        const on = d[i + 3] > 200 && rbNear(d, i, 147, 194, 238, 2); if (on) { px.push(i / 4); way.push(rbPut(t, (i / 4) % w, Math.floor(i / 4 / w))); }
+        const on = d[i + 3] > 200 && rbNear(d, i, 147, 194, 238, 2); if (on) { const q = rbPut(t, (i / 4) % w, Math.floor(i / 4 / w)); if (rbIsIn(this._plan, q)) { px.push(i / 4); way.push(q); } } // path outside the walls is a robot that lost its place
       }
-      const now = { key, lines: rbTrace(px, w, h), t, bot: n > 30 ? rbPut(t, bx / n, by / n) : null, dock: m > 30 ? rbPut(t, cx0 / m, cy0 / m) : null, cover: rbCover(this._plan, way), on: this._on, extra: this._extra, all: JSON.stringify(this._all) };
+      const now = { key, lines: rbTrace(px, w, h), t, bot: n > 30 ? rbInto(this._plan, rbPut(t, bx / n, by / n)) : null, dock: m > 30 ? rbPut(t, cx0 / m, cy0 / m) : null, cover: rbCover(this._plan, way), on: this._on, extra: this._extra, all: JSON.stringify(this._all) };
       RB_SEEN.set(ck, now); this._show(now);
     } catch { this._mapAt = null; setTimeout(() => { if (this.isConnected) this._update(true); }, 30000); } finally {
       this._mapBusy = false;

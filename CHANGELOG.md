@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.3.8
+
+- When a robot loses its place and draws part of its path outside the building, that part is left out, and the rest still lines up with the plan.
+- A parked robot that has lost its place is drawn on its dock, where it was last seen parked.
+
 ## v1.3.7
 
 - The path lines up when the robot has mapped a space that isn't there, such as a reflection in a mirror, even if the wall in front of it is partly or completely missing from its map. The card finds where to cut by trying it against the floorplan, and remembers the cut that fits.
